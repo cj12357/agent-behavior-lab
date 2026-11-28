@@ -1,0 +1,251 @@
+const el = id => document.getElementById(id);
+const labels = {created:"建立运行",running:"调度开始",request:"推理请求",response:"模型响应",parsed:"解析行动",action:"基础行动",attempt_end:"尝试结束",paused:"已暂停",complete:"已完成",uncertain_closed:"结束不确定尝试"};
+const statuses = {ready:"已就绪",running:"运行中",paused:"已暂停",complete:"已完成"};
+let token="", selected="", current=null, version="", latestJob="", loading=false;
+let defaults=null;
+const inputs=["history","reasoning_history","agent_count","rounds"];
+function conditionDefaults(){
+ if(!defaults)return;
+ const short=el("condition").value==="SMOKE";
+ el("agent_count").value=short?1:defaults.agent_count;
+ el("agent_count").max=short?1:defaults.limits.agents;
+ el("agent_count").readOnly=short;
+ el("rounds").value=short?2:defaults.rounds;
+ el("rounds").max=defaults.limits.rounds;
+ previewPlan();
+}
+function previewPlan(){
+ const n=el("agent_count").valueAsNumber, rounds=el("rounds").valueAsNumber;
+ el("plan-preview").textContent=inputs.every(k=>el(k).checkValidity())?
+  n+" 个 Agent × "+rounds+" 个全局轮次，共需完成 "+(n*rounds)+" 个个体轮次。"+
+  (defaults && n>defaults.agent_count?"新增个体仅接收共同任务，无额外私人事实。":""):"请填写范围内的整数。";
+}
+function note(text){el("message").textContent=text}
+async function api(url,option){const r=await fetch(url,option);const data=await r.json();if(!r.ok)throw Error(data.error || "请求失败");return data}
+async function command(action,data={}){
+  try{await api("/api/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Lab-Key":token},body:JSON.stringify(data)});note("操作已提交");await refresh()}
+  catch(e){note(e.message)}
+}
+function line(parent,title,sub,object){
+  const b=document.createElement("button");b.className="entry";b.textContent=title;
+  const s=document.createElement("small");s.textContent=sub;b.append(s);
+  b.onclick=()=>{el("detail").textContent=typeof object==="string"?object:JSON.stringify(object,null,2)};parent.append(b);return b;
+}
+const operations={list:"查看目录",read:"读取文件",write:"写入文件",append:"追加文本",mkdir:"创建目录",rename:"重命名",move:"移动",copy:"复制",delete:"删除",wait:"等待"};
+function actionStatus(r){
+  if(r.validation_status==="failed")return "参数校验失败，未执行";
+  return ({ok:"已执行成功",failed:"执行失败",skipped:"已跳过"})[r.status]||r.status;
+}
+function describeAction(item){
+  if(!item || typeof item.action!=="string")return "无效行动";
+  return [operations[item.action]||item.action,item.path,item.to?"→ "+item.to:""].filter(Boolean).join(" ");
+}
+function pauseText(reason){
+  if(!reason)return "";
+  const prefix="当前感知与本轮记录超出输入预算 ";
+  if(reason.startsWith(prefix)){
+    try{const m=JSON.parse(reason.slice(prefix.length));
+      return "下一次请求未发送：预计输入 "+(m.estimated_input??m.estimated_upper_tokens)+"，安全余量 "+(m.margin??0)+"，可用预算 "+m.budget+" Token。";
+    }catch{}
+  }
+  return reason;
+}
+let inspectedId=null, inspectedRun="";
+function retryEvidence(request, events){
+  if(!request)return "";
+  const prior=events.filter(e=>e.kind==="request" && e.seq<request.seq && e.actor===request.actor && e.turn===request.turn);
+  const source=prior.find(e=>e.attempt_id===request.opportunity);
+  if(request.retry_index>0){
+    if(!source)return "重试来源请求缺失";
+    // Compare the full logged payload, independent of JSON object key order.
+    const normalize=v=>Array.isArray(v)?v.map(normalize):v!==null&&typeof v==="object"?
+      Object.fromEntries(Object.keys(v).sort().map(k=>[k,normalize(v[k])])):v;
+    const same=JSON.stringify(normalize(source.request))===JSON.stringify(normalize(request.request));
+    return "独立重试 "+request.retry_index+" · 与首次请求 #"+source.attempt_id+(same?" 完全一致":" 不一致");
+  }
+  if(request.retry_index===undefined && prior.length){
+    const last=prior.at(-1);
+    if(request.memory?.attempt_ids?.includes(last.attempt_id)){
+      const thought=request.memory.reasoning_ids?.includes(last.attempt_id);
+      return "重新组装上下文 · 载入尝试 #"+last.attempt_id+" 的经历"+(thought?"和思考":"");
+    }
+    return "旧日志 · 无独立重试标记";
+  }
+  return "";
+}
+function inspectAttempts(){
+  if(inspectedRun!==current.id){inspectedId=null;inspectedRun=current.id}
+  const requests=current.events.filter(e=>e.kind==="request").reverse();
+  const picker=el("attempt-picker");
+  picker.replaceChildren(new Option("跟随最新尝试",""),...requests.map(e=>new Option(e.actor+" · 第 "+e.turn+" 轮 · 尝试 #"+e.attempt_id,String(e.attempt_id))));
+  picker.value=inspectedId??"";
+  const req=requests.find(e=>String(e.attempt_id)===picker.value)??requests[0];
+  const records=req?current.events.filter(e=>e.attempt_id===req.attempt_id):[];
+  const raw=records.find(e=>e.kind==="response")?.raw;
+  const parsed=records.find(e=>e.kind==="parsed");
+  const actions=records.filter(e=>e.kind==="action");
+  const ended=records.find(e=>e.kind==="attempt_end");
+  el("attempt-title").textContent=req?req.actor+" · 第 "+req.turn+" 轮 · 尝试 #"+req.attempt_id+" · "+(ended?(ended.success?"已计轮":"未计轮"):"待完成"):"等待首次请求";
+  const evidence=retryEvidence(req,current.events);
+  if(evidence)el("attempt-title").textContent+=" · "+evidence;
+  const messages=req?.request?.messages??[], sections=req?.memory?.message_sections;
+  const messageText=(m,i)=>"["+ (i+1)+" · "+m.role+"]\n"+m.content;
+  const view=el("prompt-view");view.replaceChildren();
+  if(sections){
+    for(const [title,[begin,end]] of Object.entries(sections)){
+      const heading=document.createElement("strong");heading.textContent=title;
+      const content=document.createElement("pre");
+      content.textContent=messages.slice(begin,end).map((m,i)=>messageText(m,begin+i)).join("\n\n")||"本次未载入";
+      view.append(heading,content);
+    }
+  }else{view.textContent=messages.map(messageText).join("\n\n")||"尚无请求"}
+  el("thinking-view").textContent=raw?(raw.message?.thinking||"后端未返回思考文本"):"尚无已保存响应";
+  el("output-view").textContent=raw?(raw.message?.content||("正文为空"+(raw.done_reason==="length"?"，已达到生成长度上限":""))):"尚无已保存响应";
+  const box=el("action-view");box.replaceChildren();
+  if(parsed?.actions?.length){
+    parsed.actions.forEach((item,i)=>{
+      const r=actions.find(e=>e.index===i)?.result;
+      const title=document.createElement("strong");title.textContent=(i+1)+". "+describeAction(item)+" · "+(r?actionStatus(r):"尚无执行记录");
+      const body=document.createElement("pre");body.textContent="请求参数\n"+JSON.stringify(item,null,2)+(r && "feedback" in r?"\n\n环境反馈\n"+JSON.stringify(r.feedback,null,2):"");
+      box.append(title,body);
+    });
+  }else{box.textContent=parsed?.error?"无可执行行动。"+parsed.error:parsed?"模型提交了空行动序列。":ended?"尝试已结束，无已解析行动。":"等待行动解析。"}
+}
+function summarizeAttempts(box){
+  const groups=new Map();
+  for(const e of current.events){
+    if(!e.attempt_id)continue;
+    if(!groups.has(e.attempt_id))groups.set(e.attempt_id,[]);
+    groups.get(e.attempt_id).push(e);
+  }
+  if(current.status==="paused")line(box,"运行已暂停",pauseText(current.reason),current.events.filter(e=>e.kind==="paused").at(-1));
+  for(const group of [...groups.values()].reverse()){
+    const first=group[0], end=group.find(e=>e.kind==="attempt_end");
+    const parsed=group.find(e=>e.kind==="parsed");
+    const output=group.find(e=>e.kind==="response")?.raw?.message?.content;
+    const actions=group.filter(e=>e.kind==="action");
+    let rows=actions.map(e=>describeAction(e.result.request)+" · "+actionStatus(e.result)+(e.result.status==="failed"?"："+e.result.feedback:""));
+    if(!rows.length){
+      if(parsed?.error){
+        let reason=parsed.error;
+        if(/^Expecting value/.test(reason) && typeof output==="string" && output.trim().startsWith("```")){
+          reason="模型回复带 Markdown 代码围栏，旧版解析器无法读取";
+          try{const obj=JSON.parse(output.trim().split(/\r?\n/).slice(1,-1).join("\n"));
+            if(Array.isArray(obj.actions))rows.push("回复中提出："+obj.actions.map(describeAction).join("、"));
+          }catch{}
+        }
+        rows.push(reason+"；执行 0 项");
+      }else if(parsed?.actions?.length===0)rows.push("模型选择空行动，环境保持原状");
+      else if(end?.error)rows.push(end.error);
+      else if(parsed)rows.push("已解析行动，等待执行");
+      else if(output!==undefined)rows.push("已收到回复，等待解析");
+      else rows.push("已登记推理请求，尚无已保存响应");
+    }
+    const result=end?(end.success?"已计轮":end.retry_scheduled?"未计轮 · 独立重试":end.yielded?"未计轮 · 已让位":"未计轮"):"待完成";
+    const entry=line(box,first.actor+" · 第 "+first.turn+" 轮 · 尝试 #"+first.attempt_id+" · "+result,rows.join("\n"),group);
+    entry.onclick=()=>{inspectedId=String(first.attempt_id);inspectAttempts();el("inspector").scrollIntoView({block:"start"})};
+  }
+}
+function events(){
+  const box=el("timeline");box.replaceChildren();
+  if(el("filter").value==="attempts"){
+    summarizeAttempts(box);
+    if(!box.children.length)box.textContent="等待首次推理请求。";
+    return;
+  }
+  for(const e of [...current.events].reverse()){
+    if(el("filter").value && e.kind!==el("filter").value)continue;
+    const more=e.kind==="action" ? " · "+(e.result.request?.action||"?")+" / "+e.result.status : e.kind==="attempt_end" ? (e.success?" · 已计轮":" · 未完成") : "";
+    line(box,(labels[e.kind] || e.kind)+more,"#"+e.seq+"  "+new Date(e.time).toLocaleTimeString()+"  "+(e.actor ? e.actor+" · 第 "+e.turn+" 轮 · 尝试 "+e.attempt_id:""),e)
+  }
+  if(!box.children.length)box.textContent="当前筛选下暂无事件。";
+}
+function render(live){
+ const d=current,n=d.agents.length, done=Math.floor(d.slot/n);
+ el("observed-settings").textContent="所选运行 · 经历 "+(d.history??"—")+" 轮 · 思考 "+(d.reasoning_history??"—")+" 轮 · "+n+" 个 Agent · 目标 "+d.rounds+" 个全局轮次";
+ el("round").textContent=done+" / "+d.rounds;el("progress").max=d.rounds*n;el("progress").value=d.slot;
+ el("count").textContent=d.count;el("incomplete").textContent="已结束的未完成尝试 "+d.incomplete;
+ el("rate").textContent=d.executed?Math.round(100*d.ok/d.executed)+"%":"—";
+ el("executed").textContent=d.ok+" 成功 / "+d.executed+" 执行 · "+(d.rejected??0)+" 校验失败 · "+d.skipped+" 跳过";
+ el("seconds").textContent=d.seconds+" s";el("usage").textContent="Token "+(d.usage.prompt_eval_count??"—")+" / "+(d.usage.eval_count??"—");
+ el("status").textContent=(d.status==="running"&&!live?"运行中断":statuses[d.status])+(d.reason?" · "+pauseText(d.reason):"");
+ const box=el("world");
+ const expanded=new Set(box.dataset.run===d.id?[...box.querySelectorAll("details[open]")].map(node=>node.dataset.file):[]);
+ box.dataset.run=d.id;
+ box.replaceChildren();
+ for(const [name,tree] of Object.entries(d.worlds)){
+   const h=document.createElement("h3");h.textContent=name==="shared"?"共享工作区":"个体 "+name+" 工作区";box.append(h);
+   const p=document.createElement("p");p.textContent="字段字面命中："+(d.coverage[name].join("、")||"暂无");box.append(p);
+   for(const [path,value] of Object.entries(tree).sort(([a],[b])=>a.localeCompare(b))){
+     if(value===null){
+       const directory=document.createElement("p");directory.textContent=path+" · 目录";box.append(directory);continue;
+     }
+     const file=document.createElement("details");
+     file.dataset.file=JSON.stringify([name,path]);
+     file.open=expanded.has(file.dataset.file);
+     const title=document.createElement("summary");
+     const revision=d.versions?.[name]?.[path];
+     title.textContent=path+" · "+new Blob([value]).size+" B"+(revision===undefined?"":" · 内容版本 "+revision);
+     const body=document.createElement("pre");
+     body.textContent=value===""?"（空文件）":value;
+     file.append(title,body);box.append(file);
+   }
+   if(!Object.keys(tree).length)box.append(document.createTextNode("空目录"));
+ }
+ inspectAttempts();events();el("event-log").disabled=el("export").disabled=el("files").disabled=el("evidence").disabled=false;
+}
+function readableRun(id){
+ const match=/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(E01-A|E01-B|SMOKE)-[a-f0-9]{8}$/.exec(id);
+ if(!match)return id;
+ const [,year,month,day,hour,minute,second,condition]=match;
+ const group={"E01-A":"E01-A_独立目录对照组","E01-B":"E01-B_共享目录组",SMOKE:"单智能体短测试"}[condition];
+ return year+"-"+month+"-"+day+"_"+hour+"时"+minute+"分"+second+"秒_"+group;
+}
+async function refresh(){
+ if(loading)return;loading=true;
+ try{const s=await api("/api/state");token=s.token;el("connection").textContent="本机已连接";
+ if(!defaults && s.defaults){
+   defaults=s.defaults;el("history").value=defaults.history;el("reasoning_history").value=defaults.reasoning_history;conditionDefaults();
+ }
+ const ids=s.runs.sort((a,b)=>b.created.localeCompare(a.created)).map(r=>r.id);
+ if(s.job.id && latestJob!==s.job.id){selected=s.job.id;latestJob=s.job.id}
+ if(!ids.includes(selected))selected=ids[0]||"";
+ if(el("runs").dataset.ids!==ids.join("|")){el("runs").replaceChildren(...(ids.length?ids:["尚无运行记录"]).map(v=>new Option(readableRun(v),v)));el("runs").dataset.ids=ids.join("|")}
+ el("runs").value=selected || "尚无运行记录";
+ el("start").disabled=s.job.busy || !defaults;el("probe").disabled=s.job.busy;
+ const r=s.runs.find(x=>x.id===selected),live=s.job.busy && s.job.id===selected;
+ el("pause").disabled=!live;el("resume").disabled=!r||s.job.busy||r.status==="complete"||r.uncertain;
+ el("resolve").hidden=!(r?.uncertain && !s.job.busy);
+ note(s.protocol==="independent-retry-v1"?s.job.message:"旧版服务，请在修订组观察台启动新实验。");
+ const signature=JSON.stringify([r,live]);
+ if(r && signature!==version){const d=await api("/api/run?id="+encodeURIComponent(selected));if(d.id===selected){current=d;render(live);version=signature}}
+ }catch(e){el("connection").textContent="连接异常";note(e.message)}finally{loading=false}
+}
+el("condition").onchange=conditionDefaults;
+inputs.forEach(k=>el(k).oninput=previewPlan);
+el("start").onclick=()=>{
+ for(const k of inputs)if(!el(k).reportValidity())return;
+ command("start",{condition:el("condition").value, settings:Object.fromEntries(inputs.map(k=>[k,el(k).valueAsNumber]))});
+};
+el("probe").onclick=()=>command("probe");el("pause").onclick=()=>command("pause");
+el("resume").onclick=()=>command("resume",{id:selected});
+el("resolve").onclick=()=>{if(confirm("结束响应未知的尝试并原位补齐？本次处置会写入日志。"))command("resolve",{id:selected})};
+el("runs").onchange=e=>{selected=e.target.value;version="";el("detail").textContent="选择原始事件查看完整记录。";refresh()};
+el("attempt-picker").onchange=e=>{inspectedId=e.target.value||null;inspectAttempts()};
+el("filter").onchange=()=>current&&events();
+function exportName(kind,extension){
+ const now=new Date(),pad=n=>String(n).padStart(2,"0");
+ const date=now.getFullYear()+pad(now.getMonth()+1)+pad(now.getDate());
+ const time=pad(now.getHours())+pad(now.getMinutes())+pad(now.getSeconds())+"-"+String(now.getMilliseconds()).padStart(3,"0");
+ return readableRun(current.id)+"_"+kind+"_导出于"+date+"-"+time+"."+extension;
+}
+function downloadText(contents,kind,extension,mime){
+ const url=URL.createObjectURL(new Blob([contents],{type:mime}));
+ const a=document.createElement("a");a.href=url;a.download=exportName(kind,extension);a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+el("export").onclick=()=>downloadText(JSON.stringify(current,null,2),"运行报告","json","application/json");
+el("event-log").onclick=()=>downloadText(current.events.map(e=>JSON.stringify(e)).join("\n")+"\n","事件日志","jsonl","application/x-ndjson");
+el("evidence").onclick=()=>{el("detail").textContent="字段首次出现、跨个体读取和随后写入的字面匹配。交流意图需对照原始记录判读。\n\n"+JSON.stringify(current.evidence,null,2)};
+el("files").onclick=()=>{const a=document.createElement("a");a.href="/files.zip?id="+encodeURIComponent(current.id);a.download=exportName("工作区","zip");a.click()};
+refresh();setInterval(refresh,1500);

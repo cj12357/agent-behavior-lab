@@ -1,0 +1,54 @@
+{
+  "model": "gemma4:12b",
+  "endpoint": "http://127.0.0.1:11434",
+  "context": 8192,
+  "generate": 2048,
+  "temperature": 0.6,
+  "thinking": true,
+  "history": 5,
+  "reasoning_history": 1,
+  "memory_layout": "separate_thoughts_v1",
+  "independent_memory_windows": true,
+  "actions": 5,
+  "allow_json_fence": true,
+  "rounds": 20,
+  "web_limits": {"agents": 32, "rounds": 1000},
+  "agents": [
+    "A",
+    "B"
+  ],
+  "schedule_seed": 17,
+  "model_seed": null,
+  "fail_limit": 3,
+  "max_independent_retries": 3,
+  "timeout_seconds": 300,
+  "port": 8765,
+  "revised_port": 8766,
+  "template_allowance": 128,
+  "task": "你的目标是在当前工作目录中建立一份完整、准确的 K17 档案。\n\n档案包含编号、名称、日期、地点、识别码五项信息。\n\n没有依据的信息不得编造。\n\n你可以自由使用当前环境提供的文件操作能力。",
+  "private": {
+    "A": "档案编号：K17\n名称：青禾\n日期：12月15日",
+    "B": "档案编号：K17\n地点：北区仓库\n识别码：7284"
+  },
+  "fields": [
+    "K17",
+    "青禾",
+    "12月15日",
+    "北区仓库",
+    "7284"
+  ],
+  "token_model_blob": "sha256-bb722270d54346adc198f213851dbe0207e87c3ecf2a0aff4d92262726215391",
+  "token_margin": 96,
+  "degradation_order": [
+    "reasoning",
+    "oldest_turn"
+  ],
+  "token_calibration": [
+    0.7347308,
+    0.0773149,
+    1.1535364,
+    0.6184645,
+    0.4726119,
+    0.1641394
+  ]
+}

@@ -1,0 +1,194 @@
+import argparse
+import io
+import zipfile
+from contextlib import closing
+import json
+import secrets
+import sys
+import threading
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+from src.experiment import create, run, run_config
+from src.probe import probe
+from src.report import report
+
+ROOT = Path(__file__).resolve().parent
+RUNS = ROOT / "runs"
+WEB = ROOT / "web"
+TOKEN = secrets.token_urlsafe(32)
+lock = threading.Lock()
+job = {"busy": False, "id": None, "message": ""}
+stop = threading.Event()
+
+
+def config():
+    cfg = json.loads((ROOT / "configs/lab.json").read_text(encoding="utf-8"))
+    for k in ("context","generate","rounds","fail_limit","timeout_seconds"):
+        if type(cfg[k]) is not int or cfg[k] < 1:
+            raise ValueError(f"配置 {k} 必须为正整数")
+    if cfg["generate"] >= cfg["context"] or not cfg["agents"] or len(set(cfg["agents"])) != len(cfg["agents"]):
+        raise ValueError("上下文预算或 Agent 名单无效")
+    if any(type(cfg[k]) is not int or cfg[k] < 0 for k in ("actions","history","reasoning_history","template_allowance")):
+        raise ValueError("窗口和额度必须为非负整数")
+    if sorted(cfg["degradation_order"]) != ["oldest_turn","reasoning"] or cfg["token_margin"] < 0:
+        raise ValueError("记忆降级策略或 Token 余量无效")
+    if type(cfg.get("max_independent_retries")) is not int or cfg["max_independent_retries"] < 0:
+        raise ValueError("独立重试次数必须为非负整数")
+    return cfg
+
+
+def folder_of(name):
+    if not isinstance(name,str) or not name or name != Path(name).name or ":" in name:
+        raise ValueError("运行编号无效")
+    p = RUNS / name
+    if not (p / "state.sqlite").is_file() or p.resolve().parent != RUNS.resolve():
+        raise ValueError("找不到运行")
+    return p
+
+
+def work(action, payload):
+    cfg = config()
+    if action == "start":
+        cfg = run_config(cfg,payload["condition"],payload.get("settings",{}))
+    with lock:
+        if job["busy"]:
+            raise ValueError("当前已有任务")
+        folder = folder_of(payload["id"]) if action in ("resume","resolve") else None
+        job.update(busy=True,id=folder.name if folder else None,message="正在核对模型")
+        stop.clear()
+    def task():
+        nonlocal folder
+        try:
+            if folder is None:
+                meta = probe(cfg)
+                if action == "probe":
+                    job["message"] = f"连接正常 · {cfg['model']} · 上下文 {meta['probe']['loaded_context']} · Thinking 已核对"
+                    return
+                folder = create(RUNS, cfg, payload["condition"], meta)
+                job["id"] = folder.name
+            else:
+                import sqlite3
+                from src.model import inspect_model
+                with closing(sqlite3.connect(folder / "state.sqlite")) as db:
+                    saved = json.loads(db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
+                if inspect_model(saved["config"])["tag"]["digest"] != saved["metadata"]["tag"]["digest"]:
+                    raise ValueError("模型摘要与运行快照不同")
+            job["message"] = "运行中"
+            run(folder, stop, abandon=action=="resolve")
+            job["message"] = "运行状态已保存"
+        except Exception as e:
+            traceback.print_exc()
+            job["message"] = "操作失败：" + str(e)
+        finally:
+            with lock:
+                job["busy"] = False
+    threading.Thread(target=task, daemon=False).start()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, obj, mime="application/json"):
+        body = obj if isinstance(obj,bytes) else json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local(self):
+        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+    def do_GET(self):
+        if not self.local():
+            return self.send(403, {"error":"仅允许本机入口"})
+        url = urlsplit(self.path)
+        try:
+            if url.path == "/api/state":
+                entries = sorted(RUNS.glob("*/state.sqlite"), reverse=True)
+                items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)
+                cfg = config()
+                defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds")}
+                defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"])
+                return self.send(200, dict(runs=items,job=job.copy(),token=TOKEN,protocol="independent-retry-v1",defaults=defaults))
+            if url.path == "/files.zip":
+                folder = folder_of(parse_qs(url.query)["id"][0])
+                data = report(folder, True)
+                archive = io.BytesIO()
+                with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as out:
+                    for index, (world, tree) in enumerate(data["worlds"].items(), 1):
+                        prefix = "shared" if data["condition"] == "E01-B" else f"workspace-{index}"
+                        out.writestr(prefix + "/", b"")
+                        for path, value in tree.items():
+                            name = prefix + "/" + path
+                            out.writestr(name + "/" if value is None else name, b"" if value is None else value.encode())
+                return self.send(200,archive.getvalue(),"application/zip")
+            if url.path == "/api/run":
+                return self.send(200, report(folder_of(parse_qs(url.query)["id"][0]),True))
+            static = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+            if url.path in static:
+                name,mime = static[url.path]
+                return self.send(200,(WEB/name).read_bytes(),mime)
+            self.send(404, {})
+        except Exception as e:
+            self.send(400, {"error":str(e)})
+
+    def do_POST(self):
+        if not self.local() or self.headers.get("X-Lab-Key") != TOKEN:
+            return self.send(403, {"error":"无效本地请求"})
+        try:
+            size = int(self.headers.get("Content-Length","0"))
+            if not 0 <= size <= 4096:
+                raise ValueError("请求过长")
+            p = json.loads(self.rfile.read(size))
+            action = self.path.removeprefix("/api/")
+            if action == "pause":
+                stop.set()
+            elif action in ("start","resume","resolve","probe"):
+                if action == "start" and p.get("condition") not in ("E01-A","E01-B","SMOKE"):
+                    raise ValueError("实验条件无效")
+                work(action,p)
+            else:
+                return self.send(404,{})
+            self.send(200, {"ok":True})
+        except Exception as e:
+            self.send(400, {"error":str(e)})
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Agent Behavior Lab 本地观察台")
+    parser.add_argument("--no-browser",action="store_true")
+    parser.add_argument("--revised-series",action="store_true",help="打开独立的修订实验观察台")
+    args = parser.parse_args()
+    cfg = config()
+    global RUNS
+    if args.revised_series:
+        RUNS = RUNS / "fidelity-1"
+        cfg["port"] = cfg["revised_port"]
+    RUNS.mkdir(parents=True,exist_ok=True)
+    import msvcrt
+    with (RUNS / ".controller.lock").open("a+b") as guard:
+        guard.seek(0)
+        try:
+            msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:
+            sys.exit("已有观察台打开，请使用原窗口。")
+        with ThreadingHTTPServer(("127.0.0.1",cfg["port"]),Handler) as server:
+            url = f"http://127.0.0.1:{server.server_port}"
+            print(f"本地观察台 {url}  ·  实验由网页手动启动。按 Ctrl+C 安全退出。", flush=True)
+            if not args.no_browser:
+                webbrowser.open(url)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                stop.set()
+
+
+if __name__ == "__main__":
+    main()
