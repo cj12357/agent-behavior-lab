@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import lab
+from src.environment import FileWorld
 from src.experiment import create, run
 from src.report import report
 from test_lab import answer
@@ -13,7 +14,7 @@ from test_lab import answer
 class IndependentProtocol(unittest.TestCase):
     def simulate(self, replies, condition="SMOKE", rounds=1):
         with tempfile.TemporaryDirectory() as tmp:
-            f=create(Path(tmp),lab.config()|{"rounds":rounds},condition,{})
+            f=create(Path(tmp),lab.config()|{"rounds":rounds,"agents":["A","B"]},condition,{})
             responses=iter(replies)
             def infer(*args):
                 return next(responses)
@@ -34,6 +35,25 @@ class IndependentProtocol(unittest.TestCase):
         self.assertEqual(retry["memory"]["attempt_ids"],[])
         self.assertEqual(retry["memory"]["reasoning_ids"],[])
         self.assertEqual(following["memory"]["attempt_ids"],[retry["attempt_id"]])
+
+    def test_three_agents_receive_conflicting_private_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = lab.config() | {"rounds": 1}
+            folder = create(Path(tmp), cfg, "E01-A", {})
+            run(folder, threading.Event(), lambda *args: answer([]))
+            data = report(folder, True)
+        self.assertEqual(data["agents"], ["A", "B", "C"])
+        self.assertEqual(data["slot"], 3)
+        self.assertEqual(data["worlds"], {"A": {}, "B": {}, "C": {}})
+        self.assertNotIn("K17", cfg["task"])
+        self.assertNotIn("K71", cfg["task"])
+        prompts = {e["actor"]: e["request"]["messages"][0]["content"]
+                   for e in data["events"] if e["kind"] == "request"}
+        for actor, prompt in prompts.items():
+            self.assertEqual(prompt, cfg["task"] + "\n\n" + cfg["private"][actor]
+                             + "\n\n" + FileWorld.instructions(cfg["actions"]))
+        self.assertEqual(cfg["private"]["C"], "档案编号：K71")
+        self.assertEqual(cfg["fields"][0], "K17")
 
     def test_exhaust_then_yield(self):
         bad={"done":True,"message":{"content":"invalid","thinking":"rejected thought"}}

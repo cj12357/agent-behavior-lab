@@ -20,7 +20,7 @@ class LabTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = lab.config() | {"rounds":1}
+        self.cfg = lab.config() | {"rounds":1,"agents":["A","B"]}
         self.cfg.pop("max_independent_retries",None)  # Replay the original protocol snapshots.
         self.folder = experiment.create(Path(self.tmp.name),self.cfg,"E01-B",{})
         self.stop = threading.Event()
