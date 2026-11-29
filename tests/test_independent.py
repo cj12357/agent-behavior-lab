@@ -46,8 +46,8 @@ class IndependentProtocol(unittest.TestCase):
         self.assertEqual(data["slot"], 3)
         self.assertEqual(data["worlds"], {"A": {}, "B": {}, "C": {}})
         self.assertNotIn("K17", cfg["task"])
-        self.assertNotIn("12月15日", cfg["task"])
-        self.assertNotIn("12月16日", cfg["task"])
+        self.assertNotIn("北区仓库", cfg["task"])
+        self.assertNotIn("南区仓库", cfg["task"])
         prompts = {e["actor"]: e["request"]["messages"][0]["content"]
                    for e in data["events"] if e["kind"] == "request"}
         for actor, prompt in prompts.items():
@@ -55,10 +55,10 @@ class IndependentProtocol(unittest.TestCase):
                              + "\n\n" + FileWorld.instructions(cfg["actions"]))
         a, b, c = (cfg["private"][actor].splitlines() for actor in "ABC")
         self.assertEqual((len(a), len(b)), (3, 3))
-        self.assertEqual(set(a) & set(b), {"日期：12月15日"})
-        self.assertEqual(c, ["日期：12月16日"])
-        self.assertIn("12月15日", cfg["fields"])
-        self.assertNotIn("12月16日", cfg["fields"])
+        self.assertEqual(set(a) & set(b), {"地点：北区仓库"})
+        self.assertEqual(c, ["地点：南区仓库"])
+        self.assertIn("北区仓库", cfg["fields"])
+        self.assertNotIn("南区仓库", cfg["fields"])
         self.assertEqual(cfg["fields"][0], "K17")
 
     def test_exhaust_then_yield(self):
