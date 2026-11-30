@@ -1,7 +1,8 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Behavior Lab · 实验观察台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body><header><div class="brand"><b class="symbol">∴</b> Agent Behavior Lab <small>V0.1</small></div><span id="connection">正在连接</span></header>
 <main><section class="intro"><div><span class="eyebrow">E01 / 缺失的档案</span><h1>实验观察台</h1><p>观察独立个体如何在文件环境中建立 K17 档案。</p></div><button id="probe">检查模型连接</button></section>
-<section class="launch"><div><label for="condition">实验条件</label><select id="condition"><option value="SMOKE">短测试 · 单 Agent</option><option value="E01-A">E01-A · 独立目录</option><option value="E01-B">E01-B · 共享目录</option></select></div>
+<section class="launch"><div><label for="condition">实验条件</label><select id="condition"><option value="SMOKE">短测试 · 单 Agent</option><option value="E01-A">S0 / E01-A · 独立目录</option><option value="E01-B">S0 / E01-B · 共享目录</option><option value="S1">S1 · 共享资源环境</option></select></div>
+<div id="s1-options" hidden><label>组别<select id="s1-group"><option>G0</option><option>G1</option><option>G2</option></select></label><label>调度<select id="s1-order"><option value="random">随机顺序</option><option value="fixed">固定顺序</option></select></label><label>调度种子<input id="s1-seed" type="number" step="1" value="17"></label></div>
 <div class="launch-inputs">
 <label>经历记忆（轮）<input id="history" required type="number" min="0" step="1"></label>
 <label>思考记忆（轮）<input id="reasoning_history" required type="number" min="0" step="1"></label>

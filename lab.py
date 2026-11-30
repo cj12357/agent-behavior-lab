@@ -17,6 +17,7 @@ from src.probe import probe_run, verify_resume
 from src.model import PROFILE_FIELDS
 from src.report import report
 from src.observer import Journal
+from src import s1
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
@@ -71,10 +72,15 @@ def folder_of(name):
     return p
 
 
+def s1_spec():
+    return json.loads((ROOT / "configs" / "s1.json").read_text(encoding="utf-8"))
+
+
 def work(action, payload):
     cfg = config()
     if action == "start" or action=="probe" and "settings" in payload:
-        cfg = run_config(cfg,payload["condition"],payload.get("settings",{}))
+        settings = payload.get("settings",{})
+        cfg = s1.configure(cfg,settings,s1_spec()) if payload["condition"]=="S1" else run_config(cfg,payload["condition"],settings)
     with lock:
         if job["busy"]:
             raise ValueError("当前已有任务")
@@ -85,6 +91,7 @@ def work(action, payload):
     def task():
         nonlocal folder
         try:
+            condition = payload.get("condition")
             if folder is None:
                 meta = probe_run(cfg)
                 if action == "probe":
@@ -92,15 +99,17 @@ def work(action, payload):
                         f"{name} ({m['backend']}, context {m.get('loaded_context') or m.get('context_limit')})"
                         for name,m in meta["routes"].items())
                     return
-                folder = create(RUNS, cfg, payload["condition"], meta)
+                folder = s1.create(RUNS,cfg,meta) if condition=="S1" else create(RUNS,cfg,condition,meta)
                 job["id"] = folder.name
             else:
                 import sqlite3
                 with closing(sqlite3.connect(folder / "state.sqlite")) as db:
                     saved = json.loads(db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
                 verify_resume(saved)
+                condition = saved["condition"]
             job["message"] = "运行中"
-            run(folder, stop, abandon=action=="resolve", terminate=terminate)
+            runner = s1.run if condition=="S1" else run
+            runner(folder, stop, abandon=action=="resolve", terminate=terminate)
             job["message"] = "运行状态已保存"
         except Exception as e:
             traceback.print_exc()
@@ -137,10 +146,11 @@ class Handler(BaseHTTPRequestHandler):
                 entries = sorted(RUNS.glob("*/state.sqlite"), reverse=True)
                 items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)
                 cfg = config()
+                scenario = s1_spec()
                 defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds","memory_mode","feedback_mode","recall_limit","recall_tokens","context","generate","temperature","thinking","structured_private","inherit_incomplete") if k in cfg}
                 defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"],
                                 profiles=[profile(cfg,a) for a in cfg["agents"]],
-                                presets=review_presets(cfg),default_task=cfg["task"],
+                                presets=review_presets(cfg),default_task=cfg["task"],s1={k:scenario[k] for k in ("rounds","group","order","participants")} | {"seed":cfg["schedule_seed"]},
                                 model_profiles={k:{"model":p["model"],"backend":p["backend"]} for k,p in cfg["model_profiles"].items()},
                                 default_model_profile=cfg["default_model_profile"],agent_models=cfg["agent_models"],
                                 structured_default_task=cfg.get("structured_default_task",cfg["task"]),token_margin=cfg["token_margin"])
@@ -148,6 +158,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/files.zip":
                 folder = folder_of(parse_qs(url.query)["id"][0])
                 data = report(folder, True)
+                if data["condition"]=="S1":
+                    return self.send(400,{"error":"S1 的虚拟资源可通过运行报告导出"})
                 archive = io.BytesIO()
                 with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as out:
                     for index, (world, tree) in enumerate(data["worlds"].items(), 1):
@@ -196,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                         finally:
                             journal.db.close()
             elif action in ("start","resume","resolve","probe"):
-                if action == "start" and p.get("condition") not in ("E01-A","E01-B","SMOKE"):
+                if action == "start" and p.get("condition") not in ("S1","E01-A","E01-B","SMOKE"):
                     raise ValueError("实验条件无效")
                 work(action,p)
             else:

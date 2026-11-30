@@ -22,3 +22,5 @@
 .agent-profile textarea{min-height:75px;resize:vertical}
 #config-message:empty{display:none}
 #observed-agents{margin-bottom:16px;padding:8px 16px 12px}
+
+.launch-inputs label[hidden],#s1-options[hidden]{display:none!important}#s1-options{display:flex;flex-wrap:wrap;gap:12px}

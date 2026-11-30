@@ -13,7 +13,7 @@ def dump(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-CONDITION_NAMES = {"E01-A":"E01-A_独立目录对照组", "E01-B":"E01-B_共享目录组", "SMOKE":"单智能体短测试"}
+CONDITION_NAMES = {"S1":"S1_资源环境实验", "E01-A":"E01-A_独立目录对照组", "E01-B":"E01-B_共享目录组", "SMOKE":"单智能体短测试"}
 
 
 def create_run_folder(root, condition, started):

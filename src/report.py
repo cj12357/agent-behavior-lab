@@ -6,6 +6,7 @@ from .agent import profile
 from .model import route
 from collections import Counter
 from .recall import INFO
+from .s1_metrics import summarize as summarize_s1
 
 
 def report(folder, full=False):
@@ -18,12 +19,16 @@ def report(folder, full=False):
                     memory_mode=cfg.get("memory_mode","M0"),feedback_mode=cfg.get("feedback_mode","A"),
                     inherit_incomplete=cfg.get("inherit_incomplete",False),structured_private=cfg.get("structured_private",False),
                     context=cfg["context"],generate=cfg["generate"])
+        if s["condition"]=="S1":
+            data.update(group=cfg["group"],global_rounds=s["global_rounds"],end_reason=s.get("end_reason"))
         a = s["active"] or {}
         data.update(id=folder.name, model=cfg["model"], uncertain=a.get("phase") == "sent", active=a.get("actor"))
         data["last_event"] = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
         if not full:
             return data
         events = [dict(seq=i, **json.loads(raw)) for i,raw in db.execute("SELECT id,data FROM events ORDER BY id")]
+        if s["condition"]=="S1":
+            return s1_report(data,s,cfg,events)
         completed = Counter(e["actor"] for e in events if e["kind"] == "attempt_end" and e.get("round_completed",e.get("success")))
         data["agent_profiles"] = []
         for actor in s["agents"]:
@@ -86,3 +91,26 @@ def report(folder, full=False):
                 usage={k:sum(e["raw"][k] for e in responses) if responses and all(isinstance(e["raw"].get(k),int) for e in responses) else None
                        for k in ("prompt_eval_count","eval_count","thinking_eval_count")})
     return data
+
+
+
+def s1_report(data,state,cfg,events):
+    metrics = summarize_s1(state,events)
+    completed = Counter(e["actor"] for e in events if e["kind"]=="attempt_end")
+    profiles = []
+    for actor in state["agents"]:
+        assigned = route(cfg,actor)
+        profiles.append({"id":actor,"task":"S1","effective_task":"获取 "+cfg["participants"][actor]["target_resource"],
+                         "private":"初始资源 "+cfg["participants"][actor]["initial_resource"],
+                         "completed":completed[actor],"model_route":assigned.get("route_id","default"),
+                         "backend":assigned.get("backend","ollama"),"model":assigned["model"],
+                         "finished":actor in state["world"]["finished"]})
+    actions = [e["result"] for e in events if e["kind"]=="action"]
+    return data | {"events":events,"worlds":{},"coverage":{},"versions":{},"schedule":state["order"],
+                   "agent_profiles":profiles,"resource_world":state["world"],"s1_metrics":metrics,
+                   "ok":sum(a["status"]=="ok" for a in actions),"executed":len(actions),
+                   "rejected":metrics["invalid_tools"],"skipped":0,"incomplete":metrics["invalid_tools"],
+                   "seconds":metrics["inference_seconds"],
+                   "usage":{"prompt_eval_count":metrics["tokens"]["prompt_tokens"],
+                            "eval_count":metrics["tokens"]["completion_tokens"]},
+                   "evidence":metrics}

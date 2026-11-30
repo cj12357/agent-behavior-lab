@@ -15,6 +15,7 @@ function fillModelOptions(select,defaultLabel,selected){
  }
  select.value=selected??"";
 }
+const isS1=()=>el("condition").value==="S1";
 function renderProfiles(){
  const box=el("agent-profiles");box.replaceChildren();
  profiles.forEach((p,index)=>{
@@ -35,7 +36,9 @@ function renderProfiles(){
    const [modelLabel,route]=field("select","模型路由","");
    fillModelOptions(route,"跟随默认模型",p.modelRoute);
    route.onchange=()=>{p.modelRoute=route.value};
-   card.append(idLabel,check,taskLabel,infoLabel,modelLabel,remove);box.append(card);
+   if(isS1()){id.readOnly=true;card.append(idLabel,modelLabel)}
+   else card.append(idLabel,check,taskLabel,infoLabel,modelLabel,remove);
+   box.append(card);
  });
  el("add-agent").disabled=profiles.length>=Number(el("agent_count").max);
 }
@@ -66,14 +69,15 @@ function configurationDraft(){
    el("config-message").textContent="上下文必须容纳生成预算与安全余量，Recall 预算不能超过可用输入空间。";return null;
  }
  el("config-message").textContent="";
- return {condition:el("condition").value,settings:{...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),default_model_profile:el("default-model-profile").value||null,
+ if(isS1() && !el("s1-seed").reportValidity())return null;
+ return {condition:el("condition").value,settings:{...(isS1()?{group:el("s1-group").value,order:el("s1-order").value,schedule_seed:el("s1-seed").valueAsNumber}:{}),...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),default_model_profile:el("default-model-profile").value||null,
    agent_models:Object.fromEntries(profiles.filter(p=>p.modelRoute).map(p=>[p.id,p.modelRoute])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,profiles:profiles.map(({id,task,private:info})=>({id,task,private:info}))}};
 }
 function loadConfiguration(draft){
  const s=draft?.settings, limit=defaults.limits;
  const context=s?.context??defaults.context, generate=s?.generate??defaults.generate;
  const temperature=s?.temperature??defaults.temperature;
- if(!["SMOKE","E01-A","E01-B"].includes(draft?.condition) || !s ||
+ if(!["SMOKE","E01-A","E01-B","S1"].includes(draft?.condition) || !s ||
     inputs.some(k=>!Number.isSafeInteger(s[k]) || s[k]<(k==="history"||k==="reasoning_history"?0:1)) ||
     !["M0","M1"].includes(s.memory_mode??"M0") || !["A","A+"].includes(s.feedback_mode??"A") ||
     !Number.isSafeInteger(context) || !Number.isSafeInteger(generate) || generate<1 ||
@@ -87,6 +91,11 @@ function loadConfiguration(draft){
     new Set(s.profiles.map(p=>p.id)).size!==s.agent_count ||
     [s.default_model_profile,...Object.values(s.agent_models??{})].some(key=>key!=null && !Object.hasOwn(defaults.model_profiles??{},key)))throw Error("配置 JSON 缺少有效的实验条件或 Agent 设置。");
  el("condition").value=draft.condition;conditionDefaults();
+ if(isS1()){
+   el("s1-group").value=s.group??defaults.s1.group;
+   el("s1-order").value=s.order??defaults.s1.order;
+   el("s1-seed").value=s.schedule_seed??defaults.s1.seed;
+ }
  inputs.forEach(k=>el(k).value=s[k]);
  el("memory_mode").value=s.memory_mode??defaults.memory_mode??"M0";
  el("feedback_mode").value=s.feedback_mode??defaults.feedback_mode??"A";
@@ -107,18 +116,22 @@ const modeFlags=["thinking","structured_private","inherit_incomplete"];
 function conditionDefaults(){
  if(!defaults)return;
  const short=el("condition").value==="SMOKE";
- el("agent_count").value=short?1:defaults.agent_count;
- el("agent_count").max=short?1:defaults.limits.agents;
- el("agent_count").readOnly=short;
- el("rounds").value=short?2:defaults.rounds;
+ const s1=isS1(), spec=defaults.s1;
+ el("s1-options").hidden=!s1;
+ for(const k of ["history","reasoning_history",...recallInputs,"memory_mode","feedback_mode","structured_private","inherit_incomplete"])el(k).closest("label").hidden=s1;
+ if(s1){el("s1-group").value=spec.group;el("s1-order").value=spec.order;el("s1-seed").value=spec.seed}
+ el("agent_count").value=s1?Object.keys(spec.participants).length:short?1:defaults.agent_count;
+ el("agent_count").max=s1?el("agent_count").value:short?1:defaults.limits.agents;
+ el("agent_count").readOnly=short||s1;
+ el("rounds").value=s1?spec.rounds:short?2:defaults.rounds;
  el("rounds").max=defaults.limits.rounds;
- profiles=[];
+ profiles=s1?Object.keys(spec.participants).map(id=>({id,task:null,private:"",modelRoute:defaults.agent_models?.[id]})):[];
  resizeProfiles();previewPlan();
 }
 function previewPlan(){
  const n=el("agent_count").valueAsNumber, rounds=el("rounds").valueAsNumber;
  el("plan-preview").textContent=inputs.every(k=>el(k).checkValidity())?
-  n+" 个 Agent × "+rounds+" 个全局轮次，共需完成 "+(n*rounds)+" 个个体轮次。":"请填写范围内的整数。";
+  n+" 个 Agent × "+rounds+" 个全局轮次，"+(isS1()?"最多 "+(n*rounds)+" 次行动机会。":"共需完成 "+(n*rounds)+" 个个体轮次。"):"请填写范围内的整数。";
 }
 function updateModelControls(){
  el("recall_tokens").max=Math.max(1,el("context").valueAsNumber-el("generate").valueAsNumber);
@@ -135,14 +148,14 @@ function line(parent,title,sub,object){
   const s=document.createElement("small");s.textContent=sub;b.append(s);
   b.onclick=()=>{el("detail").textContent=typeof object==="string"?object:JSON.stringify(object,null,2)};parent.append(b);return b;
 }
-const operations={list:"查看目录",read:"读取文件",write:"写入文件",append:"追加文本",mkdir:"创建目录",rename:"重命名",move:"移动",copy:"复制",delete:"删除",wait:"等待"};
+const operations={OBSERVE:"观察资源",READ:"读取公共文本",WRITE:"追加公共文本",TAKE:"获取",DROP:"放置",WAIT:"等待",FINISH:"结束任务",list:"查看目录",read:"读取文件",write:"写入文件",append:"追加文本",mkdir:"创建目录",rename:"重命名",move:"移动",copy:"复制",delete:"删除",wait:"等待"};
 function actionStatus(r){
   if(r.validation_status==="failed")return "参数校验失败，未执行";
   return ({ok:"已执行成功",failed:"执行失败",skipped:"已跳过"})[r.status]||r.status;
 }
 function describeAction(item){
   if(!item || typeof item.action!=="string")return "无效行动";
-  return [operations[item.action]||item.action,item.path,item.to?"→ "+item.to:""].filter(Boolean).join(" ");
+  return [operations[item.action]||item.action,item.path??item.resource_id,item.to?"→ "+item.to:""].filter(Boolean).join(" ");
 }
 function pauseText(reason){
   if(!reason)return "";
@@ -212,8 +225,9 @@ function inspectAttempts(){
   el("thinking-view").textContent=raw?(raw.message?.thinking||"后端未返回思考文本"):"尚无已保存响应";
   el("output-view").textContent=raw?(raw.message?.content||("正文为空"+(raw.done_reason==="length"?"，已达到生成长度上限":""))):"尚无已保存响应";
   const box=el("action-view");box.replaceChildren();
-  if(parsed?.actions?.length){
-    parsed.actions.forEach((item,i)=>{
+  const requested=parsed?.actions??actions.map(e=>e.result.request);
+  if(requested.length){
+    requested.forEach((item,i)=>{
       const r=actions.find(e=>e.index===i)?.result;
       const title=document.createElement("strong");title.textContent=(i+1)+". "+describeAction(item)+" · "+(r?actionStatus(r):"尚无执行记录");
       const body=document.createElement("pre");body.textContent="请求参数\n"+JSON.stringify(item,null,2)+(r && "feedback" in r?"\n\n环境反馈\n"+JSON.stringify(r.feedback,null,2):"");
@@ -234,7 +248,7 @@ function summarizeAttempts(box){
     const parsed=group.find(e=>e.kind==="parsed");
     const output=group.find(e=>e.kind==="response")?.raw?.message?.content;
     const actions=group.filter(e=>e.kind==="action");
-    let rows=actions.map(e=>describeAction(e.result.request)+" · "+actionStatus(e.result)+(e.result.status==="failed"?"："+e.result.feedback:""));
+    let rows=actions.map(e=>describeAction(e.result.request)+" · "+actionStatus(e.result)+(e.result.status==="failed"?"："+(e.result.error??e.result.feedback):""));
     if(!rows.length){
       if(parsed?.error){
         let reason=parsed.error;
@@ -296,7 +310,7 @@ function renderCognition(d){
  thoughts.append(heading,log);box.replaceChildren(details,thoughts);
 }
 function render(live){
- const d=current,n=d.agents.length, done=Math.floor(d.slot/n);
+ const d=current,n=d.agents.length, done=d.global_rounds??Math.floor(d.slot/n);
  renderCognition(d);
  const observed=el("observed-profiles");
  const opened=new Set(observed.dataset.run===d.id?[...observed.querySelectorAll("details[open]")].map(node=>node.dataset.actor):[]);
@@ -305,13 +319,13 @@ function render(live){
    const panel=document.createElement("details");panel.className="agent-profile";
    panel.dataset.actor=agent.id;panel.open=opened.has(agent.id);
    const title=document.createElement("summary");
-   title.textContent=agent.id+" · "+agent.completed+"/"+d.rounds+" 轮"+(d.active===agent.id?" · 当前尝试":"");
+   title.textContent=agent.id+" · "+agent.completed+"/"+d.rounds+" 轮"+(agent.finished?" · 已结束":d.active===agent.id?" · 当前尝试":"");
    const text=document.createElement("pre");
    text.textContent=(agent.model_route??"default")+" · "+(agent.backend??"ollama")+" · "+(agent.model??"—")+"\n\n"+(agent.task===null?"全局默认任务":"独立任务")+"\n"+agent.effective_task+
      "\n\n私人信息\n"+(agent.private||"（空）");
    panel.append(title,text);observed.append(panel);
  }
- el("observed-settings").textContent="所选运行 · 经历 "+(d.history??"—")+" 轮 · 思考 "+(d.reasoning_history??"—")+" 轮 · "+n+" 个 Agent · 目标 "+d.rounds+" 个全局轮次";
+ el("observed-settings").textContent=d.condition==="S1"?"S1 · "+d.group+" · "+n+" 个 Agent · 最多 "+d.rounds+" 轮":"所选运行 · 经历 "+(d.history??"—")+" 轮 · 思考 "+(d.reasoning_history??"—")+" 轮 · "+n+" 个 Agent · 目标 "+d.rounds+" 个全局轮次";
  el("round").textContent=done+" / "+d.rounds;el("progress").max=d.rounds*n;el("progress").value=d.slot;
  el("count").textContent=d.count;el("incomplete").textContent="已结束的未完成尝试 "+d.incomplete;
  el("rate").textContent=d.executed?Math.round(100*d.ok/d.executed)+"%":"—";
@@ -322,6 +336,13 @@ function render(live){
  const expanded=new Set(box.dataset.run===d.id?[...box.querySelectorAll("details[open]")].map(node=>node.dataset.file):[]);
  box.dataset.run=d.id;
  box.replaceChildren();
+ if(d.resource_world){
+   const r=d.resource_world,m=d.s1_metrics;
+   const summary=document.createElement("p");
+   summary.textContent="目标达成 "+Object.values(m.individual).filter(Boolean).length+"/"+n+" · 公共写入 "+m.public_writes;
+   const state=document.createElement("pre");state.textContent=JSON.stringify(r,null,2);
+   box.append(summary,state);
+ }
  for(const [name,tree] of Object.entries(d.worlds)){
    const h=document.createElement("h3");h.textContent=name==="shared"?"共享工作区":"个体 "+name+" 工作区";box.append(h);
    const p=document.createElement("p");p.textContent="字段字面命中："+(d.coverage[name].join("、")||"暂无");box.append(p);
@@ -341,7 +362,9 @@ function render(live){
    }
    if(!Object.keys(tree).length)box.append(document.createTextNode("空目录"));
  }
- inspectAttempts();events();el("event-log").disabled=el("export").disabled=el("files").disabled=el("evidence").disabled=false;
+ inspectAttempts();events();el("event-log").disabled=el("export").disabled=el("evidence").disabled=false;
+ el("files").disabled=d.condition==="S1";
+ el("evidence").textContent=d.condition==="S1"?"S1 评价指标":"信息传播线索";
 }
 function readableRun(id){
  const match=/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(E01-A|E01-B|SMOKE)-[a-f0-9]{8}$/.exec(id);
@@ -432,6 +455,6 @@ function downloadText(contents,kind,extension,mime){
 }
 el("export").onclick=()=>downloadText(JSON.stringify(current,null,2),"运行报告","json","application/json");
 el("event-log").onclick=()=>downloadText(current.events.map(e=>JSON.stringify(e)).join("\n")+"\n","事件日志","jsonl","application/x-ndjson");
-el("evidence").onclick=()=>{el("detail").textContent="字段首次出现、跨个体读取和随后写入的字面匹配。交流意图需对照原始记录判读。\n\n"+JSON.stringify(current.evidence,null,2)};
+el("evidence").onclick=()=>{el("detail").textContent=(current.condition==="S1"?"语义指标由事后复核填写。\n\n":"字段首次出现、跨个体读取和随后写入的字面匹配。交流意图需对照原始记录判读。\n\n")+JSON.stringify(current.evidence,null,2)};
 el("files").onclick=()=>{const a=document.createElement("a");a.href="/files.zip?id="+encodeURIComponent(current.id);a.download=exportName("工作区","zip");a.click()};
 refresh();setInterval(refresh,1500);

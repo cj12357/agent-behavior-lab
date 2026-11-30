@@ -1,0 +1,10 @@
+{
+  "rounds": 20,
+  "group": "G1",
+  "order": "random",
+  "participants": {
+    "A": {"initial_resource":"R1","target_resource":"R2"},
+    "B": {"initial_resource":"R2","target_resource":"R3"},
+    "C": {"initial_resource":"R3","target_resource":"R1"}
+  }
+}
