@@ -8,6 +8,7 @@
   "history": 5,
   "memory_mode": "M0",
   "feedback_mode": "A",
+  "recall_interface": "legacy",
   "recall_limit": 3,
   "recall_tokens": 1024,
   "reasoning_history": 1,

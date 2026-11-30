@@ -16,7 +16,7 @@ from .scheduler import schedule
 def run_config(cfg, condition, settings):
     if condition not in ("SMOKE","E01-A","E01-B"):
         raise ValueError("实验条件无效")
-    option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
+    option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","recall_interface","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
     if not isinstance(settings,dict) or settings.keys()-({"history","reasoning_history","agent_count","rounds","profiles","default_model_profile","agent_models"} | option_keys):
         raise ValueError("启动参数无效")
     short = condition == "SMOKE"
@@ -24,10 +24,12 @@ def run_config(cfg, condition, settings):
               "agent_count":1 if short else len(cfg["agents"]), "rounds":2 if short else cfg["rounds"]}
     values.update({k:v for k,v in settings.items() if k not in {"profiles","default_model_profile","agent_models"} and k not in option_keys})
     options = {k:settings.get(k,cfg.get(k,default)) for k,default in
-               (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("context",8192),("generate",2048),
+               (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("recall_interface","legacy"),("context",8192),("generate",2048),
                 ("structured_private",False),("inherit_incomplete",False),("temperature",0.6),("thinking",True))}
     if options["memory_mode"] not in ("M0","M1") or options["feedback_mode"] not in ("A","A+"):
         raise ValueError("记忆或反馈模式无效")
+    if options["recall_interface"] not in ("legacy","m1.1"):
+        raise ValueError("Recall 接口无效")
     for key in ("structured_private","inherit_incomplete","thinking"):
         if type(options[key]) is not bool:
             raise ValueError(f"{key} 须为布尔值")
@@ -196,6 +198,9 @@ def _run(j, stop, infer, abandon, terminate):
             counters[name] = Counter(model_cfg, discover=infer is None)
         counter = counters[name]
         a = s["active"]
+        step = 1+sum(entry.get("kind")!="incomplete_reasoning" for entry in work)
+        if a is not None:
+            a.setdefault("cognitive_step",step)
         if a is None:
             frozen = s.get("frozen")
             if not frozen:
@@ -218,7 +223,7 @@ def _run(j, stop, infer, abandon, terminate):
             else:
                 perception, manifest, req = frozen["perception"], frozen["memory"], frozen["request"]
             s["count"] += 1
-            a = dict(id=s["count"], actor=actor, turn=turn, perception=perception, phase="sent", results=[])
+            a = dict(id=s["count"], actor=actor, turn=turn, perception=perception, phase="sent", results=[], cognitive_step=step)
             s["active"] = a
             if long_memory:
                 a["recall_through"] = j.db.execute("SELECT COALESCE(MAX(local_id),0) FROM memories WHERE actor=?",(actor,)).fetchone()[0]
@@ -228,7 +233,7 @@ def _run(j, stop, infer, abandon, terminate):
                    opportunity=a.get("opportunity",a["id"]),retry_index=a.get("retry_index",0),
                    model_route=name,backend=model_cfg.get("backend","ollama"),
                    requested_parameters={k:model_cfg[k] for k in ("context","generate","temperature","thinking")},
-                   cognitive_step=1+sum(step.get("kind")!="incomplete_reasoning" for step in work),
+                   cognitive_step=step,
                    continuation_sequence=sum(step.get("kind")=="incomplete_reasoning" for step in work),
                    continuation=bool(work and work[-1].get("kind")=="incomplete_reasoning" and not a.get("retry_index")))
             start = time.monotonic()
@@ -266,14 +271,14 @@ def _run(j, stop, infer, abandon, terminate):
                 a["cleaned_content"] = clean(a["content"], cfg.get("allow_json_fence", True))
                 length = raw.get("done_reason") == "length"
                 if inherit and length and isinstance(a.get("thinking"),str) and a["thinking"].strip() and not a["content"].strip():
-                    step = {"id":a["id"],"turn":turn,"work_step":len(work)+1,"kind":"incomplete_reasoning",
-                            "cognitive_step":1+sum(entry.get("kind")!="incomplete_reasoning" for entry in work),
+                    record = {"id":a["id"],"turn":turn,"work_step":len(work)+1,"kind":"incomplete_reasoning",
+                            "cognitive_step":step,
                             "thinking":a["thinking"],"content":a["content"],"generated_tokens":raw.get("eval_count"),
                             "truncation_reason":"length","thinking_complete":False,"references":a.get("references",[])}
-                    work.append(step)
+                    work.append(record)
                     s["frozen"] = None
                     s["active"] = None
-                    j.save(s,"incomplete_reasoning",actor=actor,turn=turn,attempt_id=a["id"],record=step)
+                    j.save(s,"incomplete_reasoning",actor=actor,turn=turn,attempt_id=a["id"],cognitive_step=step,record=record)
                     continue
                 if length and not inherit and (plus or long_memory or not independent or not a["cleaned_content"]):
                     raise ValueError("达到生成长度上限")
@@ -281,7 +286,7 @@ def _run(j, stop, infer, abandon, terminate):
                 if inherit and length:
                     for item in a["batch"]:
                         if long_memory and isinstance(item,dict) and item.get("action")=="recall":
-                            recall.validate(item)
+                            recall.validate(item,cfg.get("recall_interface","legacy"))
                         else:
                             FileWorld.validate_request(item)
                 if plus:
@@ -315,7 +320,7 @@ def _run(j, stop, infer, abandon, terminate):
                     try:
                         is_recall = isinstance(item,dict) and item.get("action")=="recall"
                         if is_recall and long_memory:
-                            recall.validate(item)
+                            recall.validate(item,cfg.get("recall_interface","legacy"))
                             validation = "passed"
                             value = recall.query(j.db,actor,item,model_cfg,counter,through=a["recall_through"])
                         else:
@@ -378,7 +383,7 @@ def _run(j, stop, infer, abandon, terminate):
                 s["frozen"] = None
                 s["active"] = None
                 j.save(s,"work_update",actor=actor,turn=turn,attempt_id=a["id"],
-                       cognitive_step=len(work),references=summary.get("references",[]),
+                       cognitive_step=step,references=summary.get("references",[]),
                        inputs=[r["request"] for r in summary["results"]],
                        continued_to_valid_action=len(work)>1 and work[-2].get("kind")=="incomplete_reasoning")
                 continue
@@ -386,7 +391,7 @@ def _run(j, stop, infer, abandon, terminate):
                 s["active"] = None
                 s["frozen"] = None
                 j.save(s,"attempt_end",actor=actor,turn=turn,attempt_id=a["id"],
-                       success=False,error=a.get("error"),round_completed=False,end_reason="technical_failure")
+                       success=False,error=a.get("error"),round_completed=False,end_reason="technical_failure",cognitive_step=step)
                 return pause("本轮技术失败，工作记忆已保存",error_type="cognitive_step_failed",actor=actor,turn=turn)
             else:
                 if plus or inherit:
@@ -409,7 +414,7 @@ def _run(j, stop, infer, abandon, terminate):
                 "empty_actions" if not a.get("batch") else "decision") if completed else "technical_failure"
             j.save(s, "attempt_end", global_round=turn, turn=turn, actor=actor, attempt_id=a["id"],
                    success=success, error=a.get("error"), outcome=a.get("outcome"), environment=FileWorld.snapshot(tree,versions),
-                   round_completed=completed, end_reason=ending, continued_to_valid_action=continued,
+                   round_completed=completed, end_reason=ending, continued_to_valid_action=continued,cognitive_step=step,
                    retry_scheduled=bool(retry), yielded=bool(independent and not retry and not completed))
             if s["streak"] >= cfg["fail_limit"]:
                 return pause("达到连续未完成尝试上限")

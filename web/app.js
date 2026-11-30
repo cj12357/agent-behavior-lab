@@ -71,7 +71,7 @@ function configurationDraft(){
  el("config-message").textContent="";
  if(isS1() && !el("s1-seed").reportValidity())return null;
  return {condition:el("condition").value,settings:{...(isS1()?{group:el("s1-group").value,order:el("s1-order").value,schedule_seed:el("s1-seed").valueAsNumber}:{}),...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),default_model_profile:el("default-model-profile").value||null,
-   agent_models:Object.fromEntries(profiles.filter(p=>p.modelRoute).map(p=>[p.id,p.modelRoute])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,profiles:profiles.map(({id,task,private:info})=>({id,task,private:info}))}};
+   agent_models:Object.fromEntries(profiles.filter(p=>p.modelRoute).map(p=>[p.id,p.modelRoute])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,recall_interface:el("recall-interface").value,profiles:profiles.map(({id,task,private:info})=>({id,task,private:info}))}};
 }
 function loadConfiguration(draft){
  const s=draft?.settings, limit=defaults.limits;
@@ -79,6 +79,7 @@ function loadConfiguration(draft){
  const temperature=s?.temperature??defaults.temperature;
  if(!["SMOKE","E01-A","E01-B","S1"].includes(draft?.condition) || !s ||
     inputs.some(k=>!Number.isSafeInteger(s[k]) || s[k]<(k==="history"||k==="reasoning_history"?0:1)) ||
+    !["m1.1","legacy"].includes(s.recall_interface??"legacy") ||
     !["M0","M1"].includes(s.memory_mode??"M0") || !["A","A+"].includes(s.feedback_mode??"A") ||
     !Number.isSafeInteger(context) || !Number.isSafeInteger(generate) || generate<1 ||
     context-generate<=defaults.token_margin || !Number.isFinite(temperature) || temperature<0 || temperature>2 ||
@@ -99,6 +100,7 @@ function loadConfiguration(draft){
  inputs.forEach(k=>el(k).value=s[k]);
  el("memory_mode").value=s.memory_mode??defaults.memory_mode??"M0";
  el("feedback_mode").value=s.feedback_mode??defaults.feedback_mode??"A";
+ el("recall-interface").value=s.recall_interface??"legacy";
  el("recall_limit").value=s.recall_limit??defaults.recall_limit??3;
  el("recall_tokens").value=s.recall_tokens??defaults.recall_tokens??1024;
  modelInputs.forEach(k=>el(k).value=s[k]??defaults[k]);
@@ -118,7 +120,7 @@ function conditionDefaults(){
  const short=el("condition").value==="SMOKE";
  const s1=isS1(), spec=defaults.s1;
  el("s1-options").hidden=!s1;
- for(const k of ["history","reasoning_history",...recallInputs,"memory_mode","feedback_mode","structured_private","inherit_incomplete"])el(k).closest("label").hidden=s1;
+ for(const k of ["history","reasoning_history",...recallInputs,"recall-interface","memory_mode","feedback_mode","structured_private","inherit_incomplete"])el(k).closest("label").hidden=s1;
  if(s1){el("s1-group").value=spec.group;el("s1-order").value=spec.order;el("s1-seed").value=spec.seed}
  el("agent_count").value=s1?Object.keys(spec.participants).length:short?1:defaults.agent_count;
  el("agent_count").max=s1?el("agent_count").value:short?1:defaults.limits.agents;
@@ -297,7 +299,8 @@ function renderCognition(d){
    "本轮累计 "+c.seconds+" 秒 · 输入 "+c.input+" / 生成 "+c.output+" Token",
    "思考超限 "+c.incomplete+" · 连续调用 "+c.continuation_calls+" · 技术重试 "+c.technology_retries+" · 完全重复思考 "+c.identical_thoughts,
    "继承 "+c.inherited_tokens+" 输入 Token · 连续调用生成 "+c.continuation_tokens+" Token / "+c.continuation_seconds+" 秒 · 到达有效行动 "+c.continuation_successes+" 次",
-   "L 原始记录 "+Object.entries(c.long_counts).map(([id,n])=>id+" "+n).join(" · ")
+   "L 原始记录 "+Object.entries(c.long_counts).map(([id,n])=>id+" "+n).join(" · "),
+   ...(d.recall_metrics?["Recall 接口 "+d.recall_interface+" · 查询 "+d.recall_metrics.calls+" · 参数错误 "+d.recall_metrics.invalid_arguments+" · 原样重复 "+d.recall_metrics.repeated_identical_queries+" · 未命中 "+d.recall_metrics.no_matches]:[])
  ].join("\n");
  const box=el("recall-results"), details=document.createElement("details");
  details.open=box.querySelector("details")?.open??false;
@@ -384,6 +387,7 @@ async function refresh(){
    modelInputs.forEach(k=>{if(defaults[k]!==undefined)el(k).value=defaults[k]});
    modeFlags.forEach(k=>el(k).checked=defaults[k]??(k==="thinking"));
    updateModelControls();
+   el("recall-interface").value=defaults.recall_interface??"legacy";
    for(const key of ["memory_mode","feedback_mode",...recallInputs])if(defaults[key]!==undefined)el(key).value=defaults[key];
    el("save-config").disabled=el("load-config").disabled=false;
    conditionDefaults();

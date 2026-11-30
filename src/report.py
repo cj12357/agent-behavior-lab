@@ -17,7 +17,7 @@ def report(folder, full=False):
         data = {k:s[k] for k in ("created","condition","status","reason","rounds","agents","slot","count","streak")}
         data.update(pause_type=s.get("pause_type"),history=cfg["history"],reasoning_history=cfg["reasoning_history"],
                     memory_mode=cfg.get("memory_mode","M0"),feedback_mode=cfg.get("feedback_mode","A"),
-                    inherit_incomplete=cfg.get("inherit_incomplete",False),structured_private=cfg.get("structured_private",False),
+                    recall_interface=cfg.get("recall_interface","legacy"),inherit_incomplete=cfg.get("inherit_incomplete",False),structured_private=cfg.get("structured_private",False),
                     context=cfg["context"],generate=cfg["generate"])
         if s["condition"]=="S1":
             data.update(group=cfg["group"],global_rounds=s["global_rounds"],end_reason=s.get("end_reason"))
@@ -75,6 +75,16 @@ def report(folder, full=False):
                                      output=sum(e["raw"].get("eval_count") or 0 for e in model_responses),
                                      recalls=[{"attempt":e["attempt_id"],"result":e["result"]} for e in information
                                               if e["result"]["request"]["action"]=="recall"])
+    if data["memory_mode"]=="M1":
+        recalls = [e for e in events if e["kind"]=="action" and isinstance(e["result"]["request"],dict)
+                   and e["result"]["request"].get("action")=="recall" and e["result"]["status"]!="skipped"]
+        same = Counter((e["actor"],e["turn"],json.dumps(e["result"]["request"],sort_keys=True)) for e in recalls)
+        data["recall_metrics"] = {"calls":len(recalls),
+                                  "invalid_arguments":sum(e["result"]["validation_status"]=="failed" for e in recalls),
+                                  "repeated_identical_queries":sum(v-1 for v in same.values()),
+                                  "no_matches":sum(isinstance(e["result"]["return_value"],dict) and
+                                       e["result"]["return_value"].get("matches",e["result"]["return_value"].get("total_matches"))==0
+                                       for e in recalls)}
     results = [e["result"] for e in events if e["kind"] == "action"]
     responses = [e for e in events if e["kind"] == "response"]
     data.update(versions={w:{k:v for k,v in values.items() if isinstance(s["worlds"][w].get(k),str)}
