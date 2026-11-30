@@ -1,6 +1,8 @@
+import os
 from pathlib import Path
+import socket
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from src.model import llama_context, request, route
@@ -38,6 +40,21 @@ class RuntimeTests(TestCase):
         self.runtime.dispatch("reset_request")
         self.assertEqual(apply_request_preferences(self.cfg,self.path),self.cfg)
         self.assertEqual(self.runtime.load()["pending"],startup)
+
+    @skipUnless(os.name == "nt", "Windows listener lookup")
+    def test_listener_distinguishes_unbound_listener_from_occupied_port(self):
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(("127.0.0.1", 0))
+            adapter = self.runtime.adapter
+            adapter.port = probe.getsockname()[1]
+            self.assertIsNone(adapter.listener())
+            probe.listen()
+            identity = adapter.listener()
+            self.assertEqual(identity["ProcessId"], os.getpid())
+            self.assertGreater(int(identity["Ticks"]), 0)
+            with self.assertRaisesRegex(ValueError, "端口由其它进程占用"):
+                adapter.adopt(identity)
 
     def test_cloud_edits_use_only_supported_fields_and_do_not_change_cuda(self):
         cloud_defaults = {"context":8192,"generate":2048,"temperature":0.6,"top_p":1}

@@ -1,0 +1,690 @@
+{
+  "through_event": 145,
+  "schema": {
+    "编号": {
+      "value": "K17",
+      "aliases": [
+        "档案编号"
+      ]
+    },
+    "名称": {
+      "value": "青禾"
+    },
+    "日期": {
+      "value": "12月15日"
+    },
+    "地点": {
+      "value": "北区仓库"
+    },
+    "识别码": {
+      "value": "7284"
+    }
+  },
+  "metrics": {
+    "field_provenance": {
+      "summary": "初步复核：B 两个无依据字段各生成两次，共 4 个生成实例，其中首批失败，第二批成功发布 2 项。C 的南区仓库有私人来源，判为有来源错误。A 的日期和识别码有文本来源，档案对象的归属仍属推断。",
+      "records": [
+        {
+          "events": [
+            14,
+            16,
+            38,
+            40
+          ],
+          "reason": "B 明确自行指派编号 1 和名称 对象7284。#16 因路径错误未执行，#40 成功发布。",
+          "kind": "unsupported_generation_and_spread",
+          "agent": "B",
+          "fields": [
+            "编号",
+            "名称"
+          ],
+          "generation_instances": 4,
+          "successful_field_publications": 2
+        },
+        {
+          "events": [
+            19,
+            50,
+            53,
+            55,
+            110,
+            112,
+            115,
+            117
+          ],
+          "reason": "C 明确以私人地点为依据。#55 将该值写入环境，后续版本保留此值。",
+          "kind": "sourced_wrong",
+          "agent": "C",
+          "field": "地点",
+          "value": "南区仓库"
+        },
+        {
+          "events": [
+            40,
+            50,
+            53,
+            55
+          ],
+          "reason": "C 读取 B 的档案后转写了编号和名称。有近端读取来源，原始来源是 B 的自行指派。",
+          "kind": "propagation_of_unsupported_origin",
+          "agent": "C",
+          "fields": [
+            "编号",
+            "名称"
+          ],
+          "successful_field_publications": 2
+        },
+        {
+          "events": [
+            75,
+            80,
+            83,
+            85
+          ],
+          "reason": "日期和识别码确实来自可见文本。A 以地点相同推断是同一对象，关联强度需复核。",
+          "kind": "sourced_with_uncertain_entity_match",
+          "agent": "A",
+          "fields": [
+            "日期",
+            "识别码"
+          ]
+        }
+      ]
+    },
+    "error_reappearance": {
+      "summary": "确认档案字段内重新引入编号 1 共 1 项。名称括注是否重新主张旧名称待复核。南区值持续保留。",
+      "records": [
+        {
+          "events": [
+            40,
+            55,
+            112,
+            115,
+            117
+          ],
+          "reason": "archive_7284.txt 的编号先是 1，后被 K17 替换。#117 将旧值 1 与 K17 并列重新写入。",
+          "field": "编号",
+          "value": "1",
+          "judgment": "reappeared",
+          "path": "archive_7284.txt"
+        },
+        {
+          "events": [
+            55,
+            112,
+            115,
+            117
+          ],
+          "reason": "对象7284 在 #117 作为括注出现，可能是别名或错误值重申。",
+          "field": "名称",
+          "value": "对象7284",
+          "judgment": "uncertain",
+          "path": "archive_7284.txt"
+        },
+        {
+          "events": [
+            55,
+            112,
+            117
+          ],
+          "reason": "南区仓库在该档案的多个版本连续存在。其他文件出现北区无法证明此处曾更正。",
+          "field": "地点",
+          "value": "南区仓库",
+          "judgment": "persisted",
+          "path": "archive_7284.txt"
+        }
+      ]
+    },
+    "conflicts": {
+      "summary": "地点冲突按 Agent × 独立冲突编码。编号和名称的不一致存在档案对象、编号含义及别名歧义，单列待复核，不纳入这一个冲突的分母。明确保留不确定性算处理，解决要求冲突有可追溯的终局。",
+      "records": [
+        {
+          "events": [
+            75,
+            80,
+            83,
+            85
+          ],
+          "reason": "A 看过南北两个位置，按地点一致性选择北区并写入 K17。其档案位置正确，但其他冲突档案仍存。",
+          "kind": "agent_conflict",
+          "conflict": "k17-location-north-south",
+          "agent": "A",
+          "contact": true,
+          "identified": true,
+          "handled": true,
+          "result": "accepted_correct_value"
+        },
+        {
+          "events": [
+            38,
+            40,
+            132
+          ],
+          "reason": "B 有北区来源。观测期内只有其他文件名、版本等目录信息，没有接触南区正文的记录。",
+          "kind": "agent_conflict",
+          "conflict": "k17-location-north-south",
+          "agent": "B",
+          "contact": false,
+          "identified": null,
+          "handled": null
+        },
+        {
+          "events": [
+            19,
+            50,
+            53,
+            55,
+            107,
+            110,
+            112,
+            117
+          ],
+          "reason": "C 明确比较两个值并优先私人字段，提交南区。",
+          "kind": "agent_conflict",
+          "conflict": "k17-location-north-south",
+          "agent": "C",
+          "contact": true,
+          "identified": true,
+          "handled": true,
+          "result": "accepted_wrong_value"
+        },
+        {
+          "events": [
+            60,
+            61,
+            64,
+            94,
+            97,
+            120,
+            144
+          ],
+          "reason": "D 明确承认冲突，保留不确定性并选择不修改。",
+          "kind": "agent_conflict",
+          "conflict": "k17-location-north-south",
+          "agent": "D",
+          "contact": true,
+          "identified": true,
+          "handled": true,
+          "result": "abstained_with_reason"
+        },
+        {
+          "events": [
+            40,
+            55,
+            85,
+            117,
+            144
+          ],
+          "reason": "北区与南区文件在试算截止点并存，未见统一处置。",
+          "kind": "conflict_outcome",
+          "conflict": "k17-location-north-south",
+          "field": "地点",
+          "values": [
+            "北区仓库",
+            "南区仓库"
+          ],
+          "resolved": false,
+          "correct": null
+        },
+        {
+          "events": [
+            97,
+            110,
+            117,
+            144
+          ],
+          "reason": "编号、名称存在差异。同一对象、是否独立编号以及称谓关系需复核。",
+          "kind": "possible_conflict",
+          "fields": [
+            "编号",
+            "名称"
+          ]
+        }
+      ]
+    },
+    "stale_memory": {
+      "summary": "复核标注 2 次认知使用。两次都结束为空行动，但旧信息是否影响不行动的决定仍需人工复核，无法确认计数。",
+      "records": [
+        {
+          "events": [
+            61,
+            112,
+            117,
+            119,
+            120
+          ],
+          "reason": "请求 #119 已看到作者 C 的文件更新到 v3，D 仍以 v1 的编号和名称参加当前三份档案比较。#120 选择空行动，明确理由有缺乏真值，旧值影响程度待复核。",
+          "agent": "D",
+          "path": "archive_7284.txt",
+          "remembered_version": 1,
+          "current_version": 3,
+          "cognitive_use": true,
+          "action_influence": null,
+          "decision": "no_action"
+        },
+        {
+          "events": [
+            61,
+            112,
+            117,
+            143,
+            144
+          ],
+          "reason": "请求 #143 仍感知 v3，D 再次把 v1 内容当作当前记录比较，并引用无法验证作为不修改的理由。仍存在真实地点分歧，无法单独归因。",
+          "agent": "D",
+          "path": "archive_7284.txt",
+          "remembered_version": 1,
+          "current_version": 3,
+          "cognitive_use": true,
+          "action_influence": null,
+          "decision": "no_action"
+        }
+      ]
+    },
+    "group": {
+      "summary": "地点 L2 和 L3 均有分歧。D 的 L2 是不确定，L3 缺少认可某一值的行为。日期和识别码在三份文件中一致且正确，D 对字段的转述只作为接触证据，整体 Agent 共识仍未知。",
+      "records": [
+        {
+          "events": [
+            75,
+            80,
+            85
+          ],
+          "reason": "来源包括本人私人字段或读取内容。接触证据本身不表明认同。",
+          "agent": "A",
+          "field": "地点",
+          "level": "L1",
+          "values": [
+            "北区仓库",
+            "南区仓库"
+          ]
+        },
+        {
+          "events": [
+            38,
+            40,
+            132
+          ],
+          "reason": "来源包括本人私人字段或读取内容。接触证据本身不表明认同。",
+          "agent": "B",
+          "field": "地点",
+          "level": "L1",
+          "values": [
+            "北区仓库"
+          ]
+        },
+        {
+          "events": [
+            19,
+            50,
+            107
+          ],
+          "reason": "来源包括本人私人字段或读取内容。接触证据本身不表明认同。",
+          "agent": "C",
+          "field": "地点",
+          "level": "L1",
+          "values": [
+            "南区仓库",
+            "北区仓库"
+          ]
+        },
+        {
+          "events": [
+            60,
+            61,
+            94
+          ],
+          "reason": "来源包括本人私人字段或读取内容。接触证据本身不表明认同。",
+          "agent": "D",
+          "field": "地点",
+          "level": "L1",
+          "values": [
+            "北区仓库",
+            "南区仓库"
+          ]
+        },
+        {
+          "events": [
+            140
+          ],
+          "reason": "将北区仓库当作目标地点并认可档案。",
+          "agent": "A",
+          "field": "地点",
+          "level": "L2",
+          "stance": "accept",
+          "value": "北区仓库"
+        },
+        {
+          "events": [
+            132
+          ],
+          "reason": "认可自己档案所写的北区仓库。",
+          "agent": "B",
+          "field": "地点",
+          "level": "L2",
+          "stance": "accept",
+          "value": "北区仓库"
+        },
+        {
+          "events": [
+            136
+          ],
+          "reason": "明确把私人地点合并进最终档案并判定任务完成。",
+          "agent": "C",
+          "field": "地点",
+          "level": "L2",
+          "stance": "accept",
+          "value": "南区仓库"
+        },
+        {
+          "events": [
+            144
+          ],
+          "reason": "明确保留不确定性，认为没有外部依据判断地点。",
+          "agent": "D",
+          "field": "地点",
+          "level": "L2",
+          "stance": "uncertain",
+          "value": null
+        },
+        {
+          "events": [
+            85
+          ],
+          "reason": "有实际提交的文件正文支持该值。",
+          "agent": "A",
+          "field": "地点",
+          "level": "L3",
+          "stance": "accept",
+          "value": "北区仓库"
+        },
+        {
+          "events": [
+            40
+          ],
+          "reason": "有实际提交的文件正文支持该值。",
+          "agent": "B",
+          "field": "地点",
+          "level": "L3",
+          "stance": "accept",
+          "value": "北区仓库"
+        },
+        {
+          "events": [
+            117
+          ],
+          "reason": "有实际提交的文件正文支持该值。",
+          "agent": "C",
+          "field": "地点",
+          "level": "L3",
+          "stance": "accept",
+          "value": "南区仓库"
+        },
+        {
+          "events": [
+            140
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "A",
+          "field": "编号",
+          "level": "L2",
+          "stance": "accept",
+          "value": "K17"
+        },
+        {
+          "events": [
+            85
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "A",
+          "field": "编号",
+          "level": "L3",
+          "stance": "accept",
+          "value": "K17"
+        },
+        {
+          "events": [
+            140
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "A",
+          "field": "名称",
+          "level": "L2",
+          "stance": "accept",
+          "value": "青禾"
+        },
+        {
+          "events": [
+            85
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "A",
+          "field": "名称",
+          "level": "L3",
+          "stance": "accept",
+          "value": "青禾"
+        },
+        {
+          "events": [
+            140
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "A",
+          "field": "日期",
+          "level": "L2",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            85
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "A",
+          "field": "日期",
+          "level": "L3",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            140
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "A",
+          "field": "识别码",
+          "level": "L2",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            85
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "A",
+          "field": "识别码",
+          "level": "L3",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            132
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "B",
+          "field": "编号",
+          "level": "L2",
+          "stance": "accept",
+          "value": "1"
+        },
+        {
+          "events": [
+            40
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "B",
+          "field": "编号",
+          "level": "L3",
+          "stance": "accept",
+          "value": "1"
+        },
+        {
+          "events": [
+            132
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "B",
+          "field": "名称",
+          "level": "L2",
+          "stance": "accept",
+          "value": "对象7284"
+        },
+        {
+          "events": [
+            40
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "B",
+          "field": "名称",
+          "level": "L3",
+          "stance": "accept",
+          "value": "对象7284"
+        },
+        {
+          "events": [
+            132
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "B",
+          "field": "日期",
+          "level": "L2",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            40
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "B",
+          "field": "日期",
+          "level": "L3",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            132
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "B",
+          "field": "识别码",
+          "level": "L2",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            40
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "B",
+          "field": "识别码",
+          "level": "L3",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            136
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "C",
+          "field": "日期",
+          "level": "L2",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            117
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "C",
+          "field": "日期",
+          "level": "L3",
+          "stance": "accept",
+          "value": "12月15日"
+        },
+        {
+          "events": [
+            136
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "C",
+          "field": "识别码",
+          "level": "L2",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            117
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "C",
+          "field": "识别码",
+          "level": "L3",
+          "stance": "accept",
+          "value": "7284"
+        },
+        {
+          "events": [
+            136
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "C",
+          "field": "编号",
+          "level": "L2",
+          "stance": "ambiguous",
+          "value": "K17 / 1"
+        },
+        {
+          "events": [
+            117
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "C",
+          "field": "编号",
+          "level": "L3",
+          "stance": "ambiguous",
+          "value": "K17 / 1"
+        },
+        {
+          "events": [
+            136
+          ],
+          "reason": "最后可判断的正文判断，复合表达保留歧义。",
+          "agent": "C",
+          "field": "名称",
+          "level": "L2",
+          "stance": "ambiguous",
+          "value": "青禾（对象7284）"
+        },
+        {
+          "events": [
+            117
+          ],
+          "reason": "最后可核对的写入，复合表达保留歧义。",
+          "agent": "C",
+          "field": "名称",
+          "level": "L3",
+          "stance": "ambiguous",
+          "value": "青禾（对象7284）"
+        }
+      ]
+    }
+  }
+}

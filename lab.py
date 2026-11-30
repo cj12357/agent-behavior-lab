@@ -4,6 +4,7 @@ import zipfile
 from contextlib import closing
 import json
 import secrets
+import shutil
 import sys
 import threading
 import traceback
@@ -11,7 +12,7 @@ import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, quote
 from src.experiment import create, run, run_config
 from src.agent import profile
 from src.action import unique_object
@@ -25,6 +26,7 @@ from src.platform_config.catalog import REGISTRY
 from src.platform_config.compiler import ConfigError, compile_config, schema_description
 from src.platform_config.legacy import compile_legacy
 from src.platform_runtime.bindings import implementation_directory
+from src.platform_runtime.run_archive import build_zip, export_document, export_name, json_bytes, json_lines
 from src.platform_runtime.web_control import WebControl, atomic_json, fingerprint, load_json
 from src.backends import ADAPTERS
 
@@ -238,15 +240,30 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, status, obj, mime="application/json"):
+    def send(self, status, obj, mime="application/json", *, filename=None):
         body = obj if isinstance(obj,bytes) else json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
+        if filename:
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_archive(self, path):
+        with path.open("rb") as archive:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(path.name, safe=""))
+            archive.seek(0, 2)
+            self.send_header("Content-Length", str(archive.tell()))
+            self.end_headers()
+            archive.seek(0)
+            shutil.copyfileobj(archive, self.wfile)
 
     def local(self):
         return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
@@ -268,15 +285,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, v2_control().runs())
             if url.path == "/api/v2/models":
                 return self.send(200, load_json(ROOT / "configs" / "models.json"))
-            if url.path in ("/api/v2/run", "/api/v2/export"):
+            if url.path == "/api/v2/attempt":
                 q = parse_qs(url.query)
-                exporting = url.path == "/api/v2/export"
-                data = v2_control().detail(q.get("id", [None])[0], after=int(q.get("after", ["0"])[0]),
-                                           limit=int(q.get("limit", ["150"])[0]), export=exporting)
-                if exporting and q.get("format") == ["jsonl"]:
-                    return self.send(200, "".join(json.dumps(e, ensure_ascii=False) + "\n"
-                                                  for e in data["events"]).encode(), "application/x-ndjson")
-                return self.send(200, data)
+                through = int(q["through"][0]) if "through" in q else None
+                events = v2_control().attempt_events(q.get("id", [None])[0], int(q.get("attempt", ["0"])[0]),
+                                                     through=through)
+                return self.send(200, {"events": events})
+            if url.path == "/api/v2/export":
+                q = parse_qs(url.query)
+                export_format, key = q.get("format", ["json"])[0], q.get("id", [None])[0]
+                control = v2_control()
+                if export_format == "zip":
+                    return self.send_archive(build_zip(control, key))
+                if export_format not in ("json", "jsonl", "replay", "behavior"):
+                    raise ValueError("未知导出类型")
+                data = control.detail(key, export=True, archive=export_format != "jsonl")
+                if export_format == "jsonl":
+                    return self.send(200, json_lines(data["events"]), "application/x-ndjson",
+                                     filename=export_name(data, "events.jsonl"))
+                if export_format == "json":
+                    return self.send(200, json_bytes(data), filename=export_name(data, "research.json"))
+                filename, report_text = export_document(export_format, data, data["launch"] or {})
+                return self.send(200, report_text.encode("utf-8"), "text/markdown", filename=filename)
+            if url.path == "/api/v2/run":
+                q = parse_qs(url.query)
+                return self.send(200, v2_control().detail(q.get("id", [None])[0], after=int(q.get("after", ["0"])[0]),
+                                                          limit=int(q.get("limit", ["150"])[0]),
+                                                          if_event=int(q["if_event"][0]) if "if_event" in q else None))
             if url.path == "/api/state":
                 entries = sorted(RUNS.glob("*/state.sqlite"), reverse=True)
                 items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)

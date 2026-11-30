@@ -1,4 +1,4 @@
-from .action import validate, SIGNATURES
+from .action import RELATIVE_PATH_INSTRUCTIONS, validate, SIGNATURES
 
 
 def path_value(value, root=False):
@@ -13,12 +13,14 @@ def path_value(value, root=False):
 class FileWorld:
     # The empty root is implicit. None denotes a directory; strings denote UTF-8 files.
     @staticmethod
-    def instructions(limit, *, immediate=False):
+    def instructions(limit, *, immediate=False, clarify_paths=False):
         signatures = "；".join(f"{n}({', '.join(k)})" for n, k in SIGNATURES.items())
         errors = "修改批次遇错停止；信息获取结果逐项返回" if immediate else "遇错停止"
+        paths = (RELATIVE_PATH_INSTRUCTIONS + "。to 是完整目标路径。" if clarify_paths
+                 else "路径相对于工作目录，以 / 分隔，list 的根路径为 .。to 是完整目标路径。")
         return (f"只输出 JSON 对象，actions 为数组，每项以 action 指定操作名并具有对应参数。"
                 f"每次可选 0 至 {limit} 项，按顺序执行，{errors}。操作签名：{signatures}。"
-                "路径相对于工作目录，以 / 分隔，list 的根路径为 .。to 是完整目标路径。"
+                f"{paths}"
                 "文本使用 UTF-8。write 创建或覆盖；append 创建或追加。目录需要先创建。"
                 "rename 限同一父目录；move、copy 可跨目录，目标须不存在。delete 可递归删除。")
 

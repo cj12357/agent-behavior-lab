@@ -1,5 +1,6 @@
 """Environment deltas and research projections for the unified engine."""
 from ..evaluation import evaluate
+from ..archive_observation import observe_archive
 from ..s1_metrics import goals, summarize
 
 
@@ -33,7 +34,7 @@ def resource_goals(runtime, world):
     return goals(world, participants(runtime))
 
 
-def report(runtime, state, *, require_export=True):
+def report(runtime, state, *, require_export=True, archive_review=None):
     if state is None:
         raise ValueError("运行尚未初始化")
     if require_export and "observer.export" not in runtime.shared:
@@ -51,6 +52,9 @@ def report(runtime, state, *, require_export=True):
         data["coverage"] = {space: [value for value in params["fields"]
                                     if any(isinstance(text, str) and value in text for text in tree.values())]
                             for space, tree in world["trees"].items()}
+        schema = params.get("archive_schema") or (archive_review or {}).get("schema", {})
+        if schema:
+            data["archive_metrics"] = observe_archive(events, world, runtime.actors, schema, archive_review)
     if "observer.resource_metrics" in runtime.shared:
         data["s1_metrics"] = summarize(state | {"world": state["world"]["resources"],
                                                 "config": {"participants": participants(runtime)}}, events)

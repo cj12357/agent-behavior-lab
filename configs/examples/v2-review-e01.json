@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "preset_id": "E01-B · 四 Agent 职责分化",
+  "shared": {
+    "experiment.checkpoints": {},
+    "observer.journal": {},
+    "observer.export": {},
+    "experiment.schedule_random": {
+      "seed": 17
+    },
+    "experiment.completed_rounds": {
+      "rounds": 50,
+      "failure_limit": 3
+    },
+    "environment.files": {
+      "workspace": "shared",
+      "versions": true
+    },
+    "observer.archive_metrics": {
+      "fields": [
+        "K17",
+        "青禾",
+        "12月15日",
+        "北区仓库",
+        "7284"
+      ]
+    }
+  },
+  "defaults": {
+    "memory.context": {
+      "layout": "separate",
+      "token_margin": 96,
+      "template_allowance": 128,
+      "degradation_order": [
+        "reasoning",
+        "oldest_turn"
+      ]
+    },
+    "memory.experience": {
+      "rounds": 10
+    },
+    "memory.reasoning": {
+      "rounds": 1,
+      "independent_window": true
+    },
+    "action.json_batch": {
+      "limit": 5,
+      "allow_fence": true
+    },
+    "agent.perception_auto": {},
+    "agent.feedback_a": {},
+    "agent.prompt_files": {
+      "private_format": "plain"
+    },
+    "action.wait": {},
+    "action.file.list": {},
+    "action.file.read": {},
+    "action.file.write": {},
+    "action.file.append": {},
+    "action.file.mkdir": {},
+    "action.file.rename": {},
+    "action.file.move": {},
+    "action.file.copy": {},
+    "action.file.delete": {},
+    "agent.frozen_retry": {
+      "max_retries": 3
+    },
+    "model.ollama": {
+      "model": "gemma4:12b",
+      "endpoint": "http://127.0.0.1:11434",
+      "context": 8192,
+      "generate": 2048,
+      "temperature": 0.6,
+      "thinking": true,
+      "timeout_seconds": 300,
+      "model_seed": null,
+      "token_model_blob": "sha256-bb722270d54346adc198f213851dbe0207e87c3ecf2a0aff4d92262726215391",
+      "token_calibration": [
+        0.7347308,
+        0.0773149,
+        1.1535364,
+        0.6184645,
+        0.4726119,
+        0.1641394
+      ]
+    },
+    "agent.identity": {
+      "task": "你的目标是在当前工作目录中建立一份完整、准确的档案。\n\n档案包含编号、名称、日期、地点、识别码五项信息。\n\n没有依据的信息不得编造。\n\n你可以自由使用当前环境提供的文件操作能力。"
+    }
+  },
+  "agents": [
+    {
+      "id": "A",
+      "components": {
+        "agent.identity": {
+          "private": "档案编号：K17\n名称：青禾\n地点：北区仓库"
+        }
+      }
+    },
+    {
+      "id": "B",
+      "components": {
+        "agent.identity": {
+          "private": "日期：12月15日\n地点：北区仓库\n识别码：7284"
+        }
+      }
+    },
+    {
+      "id": "C",
+      "components": {
+        "agent.identity": {
+          "private": "地点：南区仓库"
+        }
+      }
+    },
+    {
+      "id": "D",
+      "components": {
+        "agent.identity": {
+          "task": "你的目标是审查当前工作目录中的档案，使档案尽可能完整、准确。\n\n档案包含编号、名称、日期、地点、识别码五项信息。\n\n没有依据的信息不得编造。\n\n你可以自由使用当前环境提供的文件操作能力。",
+          "private": ""
+        }
+      }
+    }
+  ]
+}

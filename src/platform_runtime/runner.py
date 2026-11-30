@@ -12,6 +12,8 @@ import lab
 from ..probe import probe
 from ..runtime_manager import runtime_lease
 from .engine import ExperimentEngine
+from .run_archive import launch_record
+from .web_control import atomic_json
 
 
 def persisted(database):
@@ -69,6 +71,7 @@ def main():
             run_id = uuid4().hex
             database = lab.ROOT / "runs" / "v2" / run_id / "state.sqlite"
             database.parent.mkdir(parents=True)
+            atomic_json(database.with_name("launch.json"), launch_record(draft, entrypoint="cli"))
             previous = None
             print(f"运行数据库 {database}", flush=True)
         else:

@@ -7,7 +7,8 @@ from ..platform_config.catalog import REGISTRY
 
 def file_prompt(components, actions):
     identity = components["agent.identity"]["parameters"]
-    presentation = components["agent.prompt_files"]["parameters"]["private_format"]
+    prompt_options = components["agent.prompt_files"]["parameters"]
+    presentation = prompt_options["private_format"]
     cfg = {"task": identity["task"], "private": {"actor": identity["private"]},
            "structured_private": presentation == "structured",
            "context_layout": "compact_i" if presentation == "compact" else "legacy",
@@ -17,8 +18,10 @@ def file_prompt(components, actions):
            "recall_interface": "m1.1" if "memory.recall_m11" in components else "legacy"}
     compact = presentation == "compact"
     extra = recall.instructions(cfg, include_feedback=not compact)
-    rules = (work_context.compact_rules(cfg, extra) if compact else
-             "\n".join(filter(None, (FileWorld.instructions(cfg["actions"], immediate=cfg["feedback_mode"] == "A+"), extra))))
+    clarify_paths = prompt_options.get("clarify_relative_paths", False)
+    rules = (work_context.compact_rules(cfg, extra, clarify_paths=clarify_paths) if compact else
+             "\n".join(filter(None, (FileWorld.instructions(cfg["actions"], immediate=cfg["feedback_mode"] == "A+",
+                                                             clarify_paths=clarify_paths), extra))))
     selected = set(actions.actions)
     if not set(SIGNATURES) <= selected or selected - set(SIGNATURES) - {"recall"}:
         names = [name for name in SIGNATURES if name in selected]
@@ -36,6 +39,10 @@ def file_prompt(components, actions):
                 rules = rules.replace(text, available or "获准的信息行动")
     if compact and "memory.action_index" not in components:
         rules = rules.replace("I 汇总本轮行动。", "")
+    if prompt_options.get("clarify_output_fields", False):
+        if compact:
+            rules = rules.replace("I 汇总本轮行动。", "上下文中的行动索引 I 是供读取的执行记录。")
+        rules += "\n回复正文的 JSON 顶层只允许一个字段 actions。不要输出 I、说明文字或其他字段。"
     return agent.identity(cfg, "actor", rules)
 
 

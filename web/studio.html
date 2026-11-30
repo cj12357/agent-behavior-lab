@@ -14,7 +14,12 @@
 </nav></aside>
 <main>
 <p id="notice" role="status" hidden></p>
-<section id="library"><h1>模块库</h1><div class="tools"><label>模块<select id="library-module"></select></label><label>查找组件<input type="search" id="library-search" placeholder="组件名称或 ID"></label></div><div id="library-list"></div></section>
+<section id="library"><h1>模块库</h1>
+<div class="tools"><label>模块<select id="library-module"></select></label><label>查找组件<input type="search" id="library-search" placeholder="组件名称或 ID"></label></div>
+<div class="library-grid">
+<section class="card pane"><h2 id="library-list-title">组件目录</h2><div id="library-list" class="pane-scroll" role="region" aria-labelledby="library-list-title" tabindex="0"></div></section>
+<section class="card pane"><h2 id="library-detail-title">组件详情</h2><div id="library-detail" class="pane-scroll" role="region" aria-labelledby="library-detail-title" tabindex="0"></div></section>
+</div></section>
 <section id="builder" hidden><h1>实验配置</h1>
 <div class="card"><div class="tools">
 <label>历史保存和示例<select id="preset-picker"></select></label><button id="new-preset">新建</button><button id="copy-preset">复制</button><button id="save-preset">保存</button><label class="file">导入 JSON<input id="import-preset" type="file" accept=".json,application/json"></label><button id="export-preset">导出 JSON</button></div>
@@ -29,9 +34,26 @@
 <section id="runs" hidden><h1>运行管理</h1><div class="tools"><button id="refresh-runs">刷新</button><a href="#builder">配置并启动</a><a href="/legacy">打开旧实验入口 ↗</a></div><p id="job-status" role="status"></p><div class="card table-wrap" id="run-list"></div>
 <div class="card" id="run-controls" hidden><h2>所选运行</h2><p id="run-label"></p><div class="tools"><button id="pause-run">暂停</button><button id="resume-run">恢复</button><button id="resolve-run">处置未知响应并恢复</button><button id="terminate-run">终止</button><button id="observe-run" class="primary">打开实验观测</button></div><div id="run-snapshot"></div></div>
 </section>
-<section id="observer" hidden><h1>实验观测</h1><div class="tools"><label>运行<select id="observe-picker"></select></label><label>Agent<select id="event-agent"></select></label><label>事件类型<select id="event-kind"></select></label><button id="export-report">导出报告</button><button id="export-events">导出事件 JSONL</button></div>
+<section id="observer" hidden><h1>实验观测</h1><div class="tools"><label>运行<select id="observe-picker"></select></label><label>Agent<select id="event-agent"></select></label><label>时间线<select id="timeline-mode"><option value="attempts">按尝试查看</option><option value="events">按原始事件查看</option></select></label><label id="event-kind-control" hidden>事件类型<select id="event-kind"></select></label></div>
+<div class="tools" aria-label="导出运行资料">
+<button id="export-replay" disabled>实验复盘报告</button><button id="export-behavior" disabled>Agent 行为记录</button><button id="export-report" disabled>完整研究 JSON</button><button id="export-events" disabled>原始事件 JSONL</button><button id="export-archive" class="primary" disabled>完整实验归档 ZIP</button>
+</div>
 <div class="card" id="observer-summary"></div>
-<div class="observer-grid"><div class="card"><h2>行动时间线</h2><div class="tools"><button id="prev-events">较早事件</button><button id="next-events">较晚事件</button></div><div id="timeline"></div></div><div class="card"><h2>事件详情</h2><div id="event-detail"></div></div></div>
+<div class="observer-grid">
+<section class="card pane"><div class="pane-heading"><h2 id="timeline-title">行动时间线</h2><div class="tools"><button id="prev-events">较早事件</button><button id="next-events">较晚事件</button></div></div>
+<div id="timeline" class="pane-scroll" role="region" aria-labelledby="timeline-title" tabindex="0"></div></section>
+<section class="card pane"><div class="pane-heading"><h2 id="observer-world-title">环境状态</h2></div>
+<div id="observer-world" class="pane-scroll" role="region" aria-labelledby="observer-world-title" tabindex="0"></div></section>
+</div>
+<section class="card" id="attempt-inspector">
+<div class="pane-heading"><div><h2>尝试详情</h2><p id="attempt-title" class="muted"></p></div><button id="follow-attempt">跟随最新尝试</button></div>
+<div class="attempt-grid">
+<section><h3>提示词 · Agent 收到了什么</h3><div id="attempt-prompt" class="attempt-body" tabindex="0"></div></section>
+<section><h3>本次思考 · 原始 Thinking</h3><div id="attempt-thinking" class="attempt-body" tabindex="0"></div></section>
+<section><h3>模型回复 · 原始正文</h3><div id="attempt-output" class="attempt-body" tabindex="0"></div></section>
+<section><h3>行动与反馈 · 程序做了什么</h3><div id="attempt-actions" class="attempt-body" tabindex="0"></div></section>
+</div></section>
+<details class="card" id="raw-records"><summary>原始记录与技术详情</summary><div class="tools"><label>事件<select id="raw-event-picker"></select></label></div><div id="event-detail"></div></details>
 <div id="observer-extra"></div></section>
 <section id="models" hidden><h1>模型管理</h1>
 <div class="card"><h2>模型路由</h2><div class="tools"><label>已登记路由<select id="router-picker"></select></label><button id="route-new">新增路由</button><button id="route-save">保存路由</button><button id="route-probe">检查连接</button></div><p id="route-status" role="status"></p><div id="route-edit"></div></div>

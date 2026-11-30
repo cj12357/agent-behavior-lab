@@ -1,8 +1,8 @@
 """Lossless references for the compact W context and the deterministic action index."""
-from .action import SIGNATURES
+from .action import RELATIVE_PATH_INSTRUCTIONS, SIGNATURES
 
 
-def compact_rules(cfg,recall_rules):
+def compact_rules(cfg,recall_rules, *, clarify_paths=False):
     actions = "；".join(name+"("+",".join(args)+")" if args else name for name,args in SIGNATURES.items())
     output = (f"输出单个 JSON 对象，actions 含 0～{cfg['actions']} 项。每项以 action 指定名称，不带括号；参数同级。"
               "按顺序执行。")
@@ -12,9 +12,10 @@ def compact_rules(cfg,recall_rules):
                    "各批次仅含同类行动；wait 单用，或空数组结束。I 汇总本轮行动。same_payload_as 指向相同反馈正文。")
     else:
         output += "遇错停止。"
+    paths = RELATIVE_PATH_INSTRUCTIONS if clarify_paths else "相对路径用 /，list 根路径为 ."
     return "\n".join(filter(None,[
         "【行动】"+actions,
-        "【文件】相对路径用 /，list 根路径为 .；to 是完整目标路径。UTF-8；write 创建或覆盖，append 创建或追加。"
+        f"【文件】{paths}；to 是完整目标路径。UTF-8；write 创建或覆盖，append 创建或追加。"
         "父目录须存在；rename 限同目录；move/copy 可跨目录，目标须不存在；delete 可递归。",
         "【Recall】"+recall_rules if recall_rules else "",
         "【输出与反馈】"+output,

@@ -12,6 +12,7 @@ import sqlite3
 from ..platform_config.catalog import REGISTRY
 from ..runtime_manager import runtime_lease
 from .engine import ExperimentEngine, now
+from .run_archive import launch_record, review_snapshot
 from .state import report
 
 
@@ -137,11 +138,18 @@ class WebControl:
                                 "profile": params.get("profile"), "model": params["model"]})
         rounds = next(entry["parameters"]["rounds"] for name, entry in effective["shared"].items()
                       if REGISTRY[name].group == "rounds")
+        active = state["active"] or {}
+        queue = state.get("queue", [])
+        round_number = state.get("round")
+        current_round = round_number if queue and state["status"] not in ("complete", "terminated") else None
         return {k: state.get(k) for k in ("status", "reason", "created", "global_rounds", "slot", "count")} | {
             "id": key, "preset_id": effective["preset_id"], "rounds": rounds,
             "schema_version": effective["schema_version"], "catalog_version": effective["catalog_version"],
             "preset_revision": effective.get("preset_revision"), "model_roles": model_roles,
-            "uncertain": (state["active"] or {}).get("phase") == "sent"}
+            "current_round": current_round,
+            "current_agent": (active.get("actor") or queue[0]) if current_round is not None else None,
+            "round_order": state["order"][current_round - 1] if current_round is not None else [],
+            "uncertain": active.get("phase") == "sent"}
 
     def runs(self):
         rows = []
@@ -155,14 +163,32 @@ class WebControl:
             job = dict(self.job)
         return {"runs": sorted(rows, key=lambda row: row["created"], reverse=True), "job": job}
 
-    def detail(self, key, *, after=0, limit=150, export=False):
+    def attempt_events(self, key, attempt, *, through=None):
+        if type(attempt) is not int or attempt < 1:
+            raise ValueError("尝试编号须为正整数")
         with closing(self.connection(self.database(key))) as db:
+            match = "json_extract(data,'$.attempt_id')=?"
+            args = (attempt,)
+            if through is not None:
+                match += " AND id<=?"
+                args += (through,)
+            rows = db.execute("SELECT id,data FROM events WHERE " + match + " ORDER BY id", args)
+            return [json.loads(raw) | {"seq": seq} for seq, raw in rows]
+
+    def launch_metadata(self, key):
+        file = self.database(key).with_name("launch.json")
+        return load_json(file) if file.is_file() else {}
+
+    def detail(self, key, *, after=0, limit=150, export=False, if_event=None, archive=False, database=None):
+        with closing(self.connection(database if database is not None else self.database(key))) as db:
             db.execute("BEGIN")
+            last = db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
+            if not export and last == if_event:
+                return {"unchanged": True, "last_event": last}
             state = self.checkpoint(db)
             shared = state["effective"]["shared"]
             if export and "observer.export" not in shared:
                 raise ValueError("此运行未启用研究导出组件")
-            last = db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
             n = min(max(limit, 1), 500)
             rows = db.execute("SELECT id,data FROM events WHERE id>? ORDER BY id" + ("" if export else " LIMIT ?"),
                               (0,) if export else (max(after, 0), n)).fetchall()
@@ -180,22 +206,38 @@ class WebControl:
             memories = [dict(zip(("agent", "memory_id", "round", "step", "type", "source_event", "content"),
                                  (*row[:-1], json.loads(row[-1]))))
                         for row in db.execute("SELECT actor,memory_id,turn,step,type,source_event,content FROM memories ORDER BY seq")]
+            review_file = self.examples.parent / "observer-reviews" / (key_id(key) + ".json")
+            review = load_json(review_file) if review_file.is_file() else None
+            archived_review = review_snapshot(review, last) if archive else None
+            if archived_review is not None:
+                review = archived_review["annotations"]
             if any(name in shared for name in ("observer.archive_metrics", "observer.resource_metrics")):
-                all_events = [json.loads(raw) | {"seq": seq} for seq, raw in
-                              db.execute("SELECT id,data FROM events ORDER BY id")]
+                all_events = events if export and not after else [
+                    json.loads(raw) | {"seq": seq} for seq, raw in db.execute("SELECT id,data FROM events ORDER BY id")
+                ]
                 actors = {a["id"]: a["components"] for a in state["effective"]["agents"]}
                 runtime = SimpleNamespace(shared=shared, actors=actors,
                     research=lambda: SimpleNamespace(events=lambda: all_events))
-                summary = report(runtime, state, require_export=False)
-                metrics = {k: summary[k] for k in ("evidence", "coverage", "s1_metrics") if k in summary}
+                summary = report(runtime, state, require_export=False, archive_review=review)
+                metrics = {k: summary[k] for k in ("evidence", "coverage", "s1_metrics", "archive_metrics") if k in summary}
             else:
                 metrics = {}
             total_usage["seconds"] = round(total_usage["seconds"], 3)
+            archive_data = {}
+            if archive:
+                archive_data = {
+                    "checkpoint": state,
+                    "launch": self.launch_metadata(key) or None,
+                    "recall_pages": [{"agent": actor, "page_id": page, "plan": json.loads(plan)}
+                                     for actor, page, plan in db.execute(
+                                         "SELECT actor,page_id,plan FROM recall_pages ORDER BY actor,page_id")],
+                    "archive_review": archived_review,
+                }
         return self.summarize(key, state) | {
             "effective": state["effective"], "world": state["world"], "events": events,
             "last_event": last, "memory": memories, "usage": total_usage, "metrics": metrics,
             "export_enabled": "observer.export" in shared, "model_metadata": state.get("model_metadata"),
-        }
+        } | archive_data
 
     def command(self, action, body):
         if not isinstance(body, dict):
@@ -225,6 +267,9 @@ class WebControl:
                     effective["preset_revision"] = {"id": saved["id"], "revision": saved["revision"]}
                 key = uuid4().hex
                 database = self.root / key / "state.sqlite"
+                if action == "start":
+                    atomic_json(database.with_name("launch.json"), launch_record(
+                        body["spec"], entrypoint="web", revision=effective.get("preset_revision")))
             else:
                 key = key_id(body.get("id"))
                 database = self.database(key)

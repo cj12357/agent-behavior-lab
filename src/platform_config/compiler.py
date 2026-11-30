@@ -231,6 +231,12 @@ def validate_world(shared, agents):
     if "observer.archive_metrics" in shared and any(
             not isinstance(value, str) for value in shared["observer.archive_metrics"]["parameters"]["fields"]):
         raise ConfigError("shared.observer.archive_metrics.fields", "指标字段须为文本列表")
+    if "observer.archive_metrics" in shared:
+        from ..archive_observation import archive_schema
+        try:
+            archive_schema(shared["observer.archive_metrics"]["parameters"]["archive_schema"])
+        except ValueError as error:
+            raise ConfigError("shared.observer.archive_metrics.archive_schema", str(error)) from error
 
 
 def compile_config(spec, *, profiles=None, preferences=None, legacy_projection=False):

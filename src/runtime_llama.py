@@ -85,12 +85,25 @@ class LlamaRuntime:
         return config
 
     def listener(self):
-        script = (f"$p=Get-NetTCPConnection -State Listen -LocalPort {self.port} -ErrorAction SilentlyContinue"
-                  " | Select-Object -First 1 -ExpandProperty OwningProcess;"
-                  "if($p){Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" | "
-                  "Select-Object ProcessId,ExecutablePath,CommandLine,@{n='Ticks';e={$_.CreationDate.ToUniversalTime().Ticks.ToString()}} | ConvertTo-Json -Compress}")
-        raw = subprocess.check_output(["powershell.exe","-NoProfile","-Command",script],
-                                      creationflags=subprocess.CREATE_NO_WINDOW,timeout=8).strip()
+        script = (
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop';"
+            f"try {{$owners=@(Get-NetTCPConnection -State Listen -LocalPort {self.port} | "
+            "Select-Object -ExpandProperty OwningProcess -Unique)}"
+            "catch {if($_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-NetTCPConnection') {exit 0}; throw};"
+            "if($owners.Count -eq 0) {exit 0};"
+            "if($owners.Count -ne 1) {throw 'Multiple listener processes'};"
+            "$owner=$owners[0]; $process=Get-CimInstance Win32_Process -Filter \"ProcessId=$owner\";"
+            "if(!$process -or !$process.CreationDate) {throw 'Listener process identity unavailable'};"
+            "$process | Select-Object ProcessId,ExecutablePath,CommandLine,"
+            "@{n='Ticks';e={$_.CreationDate.ToUniversalTime().Ticks.ToString()}} | ConvertTo-Json -Compress"
+        )
+        result = subprocess.run(["powershell.exe","-NoProfile","-Command",script], capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW,timeout=8,encoding="utf-8",errors="replace")
+        if result.returncode:
+            detail = next((line.strip() for line in result.stderr.splitlines() if line.strip()),
+                          f"PowerShell 退出码 {result.returncode}")
+            raise RuntimeError(f"无法核验端口 {self.port} 的监听进程：{detail}")
+        raw = result.stdout.strip()
         return json.loads(raw) if raw else None
 
     def adopt(self,listener):

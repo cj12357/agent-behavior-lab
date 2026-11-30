@@ -85,6 +85,79 @@ class UnifiedEngineTests(TestCase):
                                       for change in e["changes"]] for e in actual_events if e["kind"] == "action"]
                     self.assertEqual(actual_deltas, [e["changes"] for e in events if e["kind"] == "action"])
 
+    def test_four_agent_review_presets_match_legacy_and_run_in_shared_workspace(self):
+        legacy_presets = lab.review_presets(lab.config(runtime_preferences=False))
+
+        def component_parameters(components):
+            return {key: value["parameters"] for key, value in components.items()}
+
+        def agent_parameters(effective, *, omit_model=False):
+            return {agent["id"]: {key: value for key, value in component_parameters(agent["components"]).items()
+                                  if not omit_model or not key.startswith("model.")}
+                    for agent in effective["agents"]}
+
+        for key, name in (("review", "v2-review-e01"), ("m1", "v2-review-e01-m1")):
+            with self.subTest(preset=name), patch("lab.read_runtime_state", return_value={}):
+                spec = example(name)
+                legacy = lab.configuration_preview({"format": "legacy", "spec": legacy_presets[key]})
+                compiled = lab.configuration_preview({"format": "v2", "spec": spec})
+                use_cuda = key == "m1"
+                expected_shared = component_parameters(legacy["shared"])
+                if use_cuda:
+                    expected_shared["observer.archive_metrics"]["archive_schema"] = spec["shared"]["observer.archive_metrics"]["archive_schema"]
+                self.assertEqual(component_parameters(compiled["shared"]), expected_shared)
+                expected = agent_parameters(legacy, omit_model=use_cuda)
+                if use_cuda:
+                    for components in expected.values():
+                        components["agent.prompt_files"]["clarify_output_fields"] = True
+                        components["agent.prompt_files"]["clarify_relative_paths"] = True
+                self.assertEqual(agent_parameters(compiled, omit_model=use_cuda), expected)
+                self.assertEqual(list(agent_parameters(compiled)), list("ABCD"))
+                if use_cuda:
+                    for components in agent_parameters(compiled).values():
+                        model = components["model.llama_cpp"]
+                        self.assertEqual(
+                            tuple(model[field] for field in ("profile", "context", "generate", "temperature", "thinking")),
+                            ("cuda-gemma4", 16384, 4096, 0.6, True),
+                        )
+
+                def infer(cfg, request):
+                    messages = request["messages"]
+                    actions = []
+                    if "审查当前工作目录中的档案" in messages[0]["content"]:
+                        actions = [{"action": "write", "path": "review.txt", "content": "review fixture"}]
+                    message = {"content": json.dumps({"actions": actions})}
+                    if use_cuda:
+                        self.assertEqual(cfg["backend"], "llama_cpp")
+                        self.assertEqual((request["model"], request["max_tokens"]), ("gemma4:12b", 4096))
+                        self.assertTrue(request["chat_template_kwargs"]["enable_thinking"])
+                        self.assertIn("行动索引 I 是供读取的执行记录", messages[0]["content"])
+                        self.assertIn("JSON 顶层只允许一个字段 actions", messages[0]["content"])
+                        self.assertIn("文件路径必须是相对路径，例如 data.txt 或 folder/data.txt。不得以 / 开头。list 当前目录使用 .",
+                                      messages[0]["content"])
+                        self.assertNotIn("相对路径用 /", messages[0]["content"])
+                        return {"choices": [{"finish_reason": "stop", "message": message}]}
+                    return {"done": True, "done_reason": "stop", "message": message}
+
+                spec["shared"]["experiment.completed_rounds"]["rounds"] = 1
+                effective = lab.configuration_preview({"format": "v2", "spec": spec})
+                engine = self.engine(effective, name, infer, counters={actor: FixtureCounter() for actor in "ABCD"})
+                self.assertEqual(engine.run(Event())["status"], "complete")
+                data = engine.report()
+                requests = {event["actor"]: event["request"]["messages"][0]["content"]
+                            for event in data["events"] if event["kind"] == "request"}
+                self.assertEqual(data["count"], 4)
+                self.assertEqual(set(requests), set("ABCD"))
+                self.assertIn("青禾", requests["A"])
+                self.assertIn("7284", requests["B"])
+                self.assertIn("南区仓库", requests["C"])
+                self.assertIn("审查当前工作目录中的档案", requests["D"])
+                for actor in "ABC":
+                    self.assertNotIn("审查当前工作目录中的档案", requests[actor])
+                for field in ("K17", "青禾", "12月15日", "北区仓库", "南区仓库", "7284"):
+                    self.assertNotIn(field, requests["D"])
+                self.assertEqual(data["world"]["files"]["trees"], {"shared": {"review.txt": "review fixture"}})
+
     def test_uncertain_recovery_and_termination(self):
         effective = lab.configuration_preview({"format": "v2", "spec": example("v2-file")})
         def lost(*args):

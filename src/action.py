@@ -1,6 +1,8 @@
 import json
 import re
 
+RELATIVE_PATH_INSTRUCTIONS = "文件路径必须是相对路径，例如 data.txt 或 folder/data.txt。不得以 / 开头。list 当前目录使用 ."
+
 SIGNATURES = {
     "list": ("path",), "read": ("path",), "write": ("path", "content"),
     "append": ("path", "content"), "mkdir": ("path",), "rename": ("path", "to"),
