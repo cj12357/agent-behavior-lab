@@ -14,13 +14,15 @@ from urllib.parse import urlsplit, parse_qs
 from src.experiment import create, run, run_config
 from src.agent import profile
 from src.probe import probe_run, verify_resume
-from src.model import PROFILE_FIELDS
+from src.model import PROFILE_FIELDS, adapter, api as model_api, llama_context, route
 from src.report import report
+from src.runtime_manager import RuntimeManager, apply_request_preferences, runtime_lease
 from src.observer import Journal
 from src import s1
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
+RUNTIME_DIR = RUNS / ".runtime"
 WEB = ROOT / "web"
 TOKEN = secrets.token_urlsafe(32)
 lock = threading.Lock()
@@ -29,7 +31,7 @@ stop = threading.Event()
 terminate = threading.Event()
 
 
-def config():
+def config(*, runtime_preferences=True):
     cfg = json.loads((ROOT / "configs/lab.json").read_text(encoding="utf-8"))
     for k in ("context","generate","rounds","fail_limit","timeout_seconds"):
         if type(cfg[k]) is not int or cfg[k] < 1:
@@ -46,7 +48,26 @@ def config():
     profiles = registry["profiles"]
     if any(not isinstance(p,dict) or set(p)-PROFILE_FIELDS for p in profiles.values()):
         raise ValueError("模型配置含未知字段，凭据请使用 api_key_env")
-    return cfg | {"model_profiles":profiles,"default_model_profile":registry["default"],"agent_models":registry["agents"]}
+    cfg = cfg | {"model_profiles":profiles,"default_model_profile":registry["default"],"agent_models":registry["agents"]}
+    return apply_request_preferences(cfg,RUNTIME_DIR) if runtime_preferences else cfg
+
+
+def runtime_manager():
+    cfg = config(runtime_preferences=False)
+    specs = cfg["model_profiles"]
+    profiles = {}
+    for name,spec in specs.items():
+        backend = spec["backend"]
+        effective = cfg | spec
+        keys = ["context","generate","temperature"]
+        if backend in ("ollama","llama_cpp","dashscope") or spec.get("thinking_parameter")=="enable_thinking":
+            keys.append("thinking")
+        allowed = ["top_k","top_p"] if backend in ("ollama","llama_cpp") else ["top_p"]
+        sampling = spec.get("sampling",{})
+        profiles[name] = {k:effective[k] for k in keys} | {
+            k:sampling.get(k,1.0 if k=="top_p" else 0) for k in allowed}
+    return RuntimeManager(RUNTIME_DIR,specs["cuda-gemma4"],profiles.pop("cuda-gemma4"),
+                          cfg["token_margin"],profiles)
 
 
 def review_presets(cfg):
@@ -76,18 +97,33 @@ def s1_spec():
     return json.loads((ROOT / "configs" / "s1.json").read_text(encoding="utf-8"))
 
 
+def runtime_request_in_use(cfg):
+    for actor in cfg["agents"]:
+        effective = route(cfg,actor)
+        if effective.get("route_id")=="cuda-gemma4":
+            return {k:effective[k] for k in ("context","generate","temperature","thinking")} | {
+                k:effective.get("sampling",{}).get(k) for k in ("top_k","top_p")}
+
+
 def work(action, payload):
-    cfg = config()
-    if action == "start" or action=="probe" and "settings" in payload:
-        settings = payload.get("settings",{})
-        cfg = s1.configure(cfg,settings,s1_spec()) if payload["condition"]=="S1" else run_config(cfg,payload["condition"],settings)
     with lock:
         if job["busy"]:
             raise ValueError("当前已有任务")
-        folder = folder_of(payload["id"]) if action in ("resume","resolve") else None
-        job.update(busy=True,id=folder.name if folder else None,message="正在核对模型")
-        stop.clear()
-        terminate.clear()
+        lease = runtime_lease(RUNTIME_DIR,exclusive=False)
+        lease.__enter__()
+        try:
+            cfg = config()
+            if action=="start" or action=="probe" and "settings" in payload:
+                settings = payload.get("settings",{})
+                cfg = s1.configure(cfg,settings,s1_spec()) if payload["condition"]=="S1" else run_config(cfg,payload["condition"],settings)
+            folder = folder_of(payload["id"]) if action in ("resume","resolve") else None
+            job.update(busy=True,id=folder.name if folder else None,message="正在核对模型",
+                       cuda_request=None if folder else runtime_request_in_use(cfg))
+            stop.clear()
+            terminate.clear()
+        except BaseException:
+            lease.__exit__(None,None,None)
+            raise
     def task():
         nonlocal folder
         try:
@@ -105,6 +141,7 @@ def work(action, payload):
                 import sqlite3
                 with closing(sqlite3.connect(folder / "state.sqlite")) as db:
                     saved = json.loads(db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
+                job["cuda_request"] = runtime_request_in_use(saved["config"])
                 verify_resume(saved)
                 condition = saved["condition"]
             job["message"] = "运行中"
@@ -116,8 +153,15 @@ def work(action, payload):
             job["message"] = "操作失败：" + str(e)
         finally:
             with lock:
-                job["busy"] = False
-    threading.Thread(target=task, daemon=False).start()
+                job.update(busy=False,cuda_request=None)
+                lease.__exit__(None,None,None)
+    try:
+        threading.Thread(target=task, daemon=False).start()
+    except BaseException:
+        with lock:
+            job["busy"] = False
+            lease.__exit__(None,None,None)
+        raise
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,6 +199,19 @@ class Handler(BaseHTTPRequestHandler):
                                 default_model_profile=cfg["default_model_profile"],agent_models=cfg["agent_models"],
                                 structured_default_task=cfg.get("structured_default_task",cfg["task"]),token_margin=cfg["token_margin"])
                 return self.send(200, dict(runs=items,job=job.copy(),token=TOKEN,protocol="independent-retry-v1",defaults=defaults))
+            if url.path == "/api/runtime":
+                return self.send(200,runtime_manager().status(inspect=True) | {"active_request":job.get("cuda_request")})
+            if url.path == "/api/model-context":
+                name = parse_qs(url.query).get("profile",[None])[0]
+                cfg = config()
+                spec = cfg["model_profiles"].get(name)
+                if not spec or spec["backend"]!="llama_cpp":
+                    raise ValueError("请选择已配置的 llama.cpp 路由")
+                chosen = route(cfg | {"default_model_profile":name})
+                props = model_api(chosen | {"timeout_seconds":3},"/props",base=adapter(chosen).root(chosen))
+                return self.send(200,{"profile":name,"capacity":llama_context(chosen | {"timeout_seconds":3},props),
+                                      "context_override":spec.get("context"),"generate_override":spec.get("generate"),
+                                      "token_margin":cfg["token_margin"]})
             if url.path == "/files.zip":
                 folder = folder_of(parse_qs(url.query)["id"][0])
                 data = report(folder, True)
@@ -171,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,archive.getvalue(),"application/zip")
             if url.path == "/api/run":
                 return self.send(200, report(folder_of(parse_qs(url.query)["id"][0]),True))
-            static = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+            static = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/runtime.js":("runtime.js","text/javascript"),"/style.css":("style.css","text/css")}
             if url.path in static:
                 name,mime = static[url.path]
                 return self.send(200,(WEB/name).read_bytes(),mime)
@@ -190,6 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             action = self.path.removeprefix("/api/")
             if action == "pause":
                 stop.set()
+            elif action == "runtime":
+                runtime_manager().dispatch(p.get("action"),p.get("settings"),p.get("profile","cuda-gemma4"))
             elif action == "terminate":
                 with lock:
                     folder = folder_of(p["id"])

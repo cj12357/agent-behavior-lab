@@ -1,6 +1,60 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Behavior Lab · 实验观察台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Behavior Lab · 实验观察台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/runtime.js"></script></head>
 <body><header><div class="brand"><b class="symbol">∴</b> Agent Behavior Lab <small>V0.1</small></div><span id="connection">正在连接</span></header>
 <main><section class="intro"><div><span class="eyebrow">E01 / 缺失的档案</span><h1>实验观察台</h1><p>观察独立个体如何在文件环境中建立 K17 档案。</p></div><button id="probe">检查模型连接</button></section>
+<details class="panel runtime" id="runtime-panel">
+  <summary>模型运行控制 <small id="runtime-summary">CUDA · llama.cpp</small></summary>
+  <p id="runtime-state" role="status"></p>
+  <div class="controls">
+    <button id="runtime-start" type="button" disabled>启动服务</button>
+    <button id="runtime-stop" type="button" disabled>停止服务</button>
+    <button id="runtime-restart" type="button" disabled>重启并应用</button>
+    <button id="runtime-check" type="button">检查健康状态</button>
+  </div>
+  <p id="runtime-capacity"></p>
+  <p id="runtime-active-request"></p>
+  <div class="runtime-grid">
+    <form id="runtime-request-form">
+      <label>请求参数的模型路由 <select id="runtime-profile"></select></label>
+      <fieldset disabled>
+        <legend>请求参数</legend>
+        <p>保存后用于所选路由的下一次新运行或连接检查。恢复运行沿用原实验快照。</p>
+        <div class="runtime-fields">
+          <label>请求上下文（Token）<input name="context" type="number" min="2" step="1" required></label>
+          <label>最大输出（Token）<input name="generate" type="number" min="1" step="1" required></label>
+          <label>Temperature<input name="temperature" type="number" min="0" max="2" step="any" required></label>
+          <label>Top K<input name="top_k" type="number" min="0" step="1" required></label>
+          <label>Top P<input name="top_p" type="number" min="0" max="1" step="any" required></label>
+          <label><span><input name="thinking" type="checkbox"> Thinking</span></label>
+        </div>
+        <p id="runtime-request-budget"></p>
+        <div class="controls"><button type="submit">保存请求参数</button><button id="runtime-reset" type="button">恢复使用实验表单</button></div>
+      </fieldset>
+    </form>
+    <form id="runtime-startup-form">
+      <fieldset disabled>
+        <legend>服务启动参数</legend>
+        <p>保存为待生效配置。启动或重启成功后才会成为当前配置。</p>
+        <div class="runtime-fields">
+          <label>服务总上下文（Token）<input name="total_context" type="number" min="1" step="1" required></label>
+          <label>并发槽位<input name="slots" type="number" min="1" step="1" required></label>
+          <label>GPU Layers<input name="gpu_layers" type="number" min="0" step="1" required></label>
+          <label>Flash Attention<select name="flash_attention"><option>auto</option><option>on</option><option>off</option></select></label>
+          <label>KV Cache K<select name="cache_k"></select></label>
+          <label>KV Cache V<select name="cache_v"></select></label>
+          <label><span><input name="kv_offload" type="checkbox"> KV Cache 放在 GPU</span></label>
+        </div>
+        <p id="runtime-slot-preview"></p>
+        <button type="submit">保存待生效配置</button>
+      </fieldset>
+    </form>
+  </div>
+  <div class="runtime-table"><table>
+    <caption>服务启动配置对比</caption>
+    <thead><tr><th scope="col">参数</th><th scope="col">当前配置</th><th scope="col">待生效配置</th><th scope="col">实际运行</th></tr></thead>
+    <tbody id="runtime-config-values"></tbody>
+  </table></div>
+  <details><summary>实时运行日志</summary><h3>运行管理记录</h3><pre id="runtime-manager-log"></pre><h3>服务输出</h3><pre id="runtime-service-log"></pre><div id="runtime-failed" hidden><h3>最近失败的服务输出</h3><pre id="runtime-failed-log"></pre></div></details>
+</details>
 <section class="launch"><div><label for="condition">实验条件</label><select id="condition"><option value="SMOKE">短测试 · 单 Agent</option><option value="E01-A">S0 / E01-A · 独立目录</option><option value="E01-B">S0 / E01-B · 共享目录</option><option value="S1">S1 · 共享资源环境</option></select></div>
 <div id="s1-options" hidden><label>组别<select id="s1-group"><option>G0</option><option>G1</option><option>G2</option></select></label><label>调度<select id="s1-order"><option value="random">随机顺序</option><option value="fixed">固定顺序</option></select></label><label>调度种子<input id="s1-seed" type="number" step="1" value="17"></label></div>
 <div class="launch-inputs">
@@ -21,6 +75,10 @@
 <label>Recall 接口<select id="recall-interface"><option value="m1.1">M1.1 精简</option><option value="legacy">M1 原版（对照）</option></select></label>
 <label>Recall 默认返回条数<input id="recall_limit" required type="number" min="1" max="50" value="3"></label>
 <label>Recall 返回 Token 预算<input id="recall_tokens" required type="number" min="1" value="1024"></label>
+</div>
+<div id="model-capacity" class="model-capacity" hidden>
+  <p id="model-capacity-text" aria-live="polite"></p>
+  <div class="controls"><button id="apply-model-context" type="button" disabled>填入每槽容量</button><button id="refresh-model-context" type="button">刷新容量</button></div>
 </div>
 <div class="agent-editor">
   <div class="controls">

@@ -60,6 +60,23 @@ def request(cfg,messages):
     return adapter(cfg).build(cfg,messages)
 
 
+def llama_context(cfg, props):
+    # A llama.cpp server divides its total context between parallel slots.
+    try:
+        slots = api(cfg,"/slots",base=adapter(cfg).root(cfg))
+    except OSError:
+        slots = None
+    if isinstance(slots,list) and slots and all(
+            type(slot.get("n_ctx")) is int and slot["n_ctx"]>0 for slot in slots):
+        return min(slot["n_ctx"] for slot in slots)
+    if props.get("total_slots")!=1:
+        raise ValueError("llama.cpp 未报告各槽位容量，无法验证请求预算")
+    capacity = props.get("default_generation_settings",{}).get("n_ctx")
+    if type(capacity) is not int or capacity < 1:
+        raise ValueError("llama.cpp 未报告实际每槽上下文容量")
+    return capacity
+
+
 def inspect_model(cfg):
     handler = adapter(cfg)
     if handler.id=="ollama":
@@ -77,8 +94,8 @@ def inspect_model(cfg):
         model = next((m for m in models if m["id"]==cfg["model"] or cfg["model"] in m.get("aliases",[])),None)
         if model is None:
             raise ValueError("llama.cpp 服务未提供指定别名")
-        capacity = props.get("default_generation_settings",{}).get("n_ctx")
-        if not isinstance(capacity,int) or capacity<cfg["context"]:
+        capacity = llama_context(cfg,props)
+        if capacity<cfg["context"]:
             raise ValueError(f"llama.cpp 实际每槽上下文 {capacity} 小于请求预算 {cfg['context']}")
         return {"backend":handler.id,"server":{"version":props.get("build_info")},
                 "tag":{"name":cfg["model"],"digest":None,"weight_id":weight,

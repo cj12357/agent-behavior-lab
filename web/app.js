@@ -3,6 +3,7 @@ const labels = {created:"建立运行",running:"调度开始",request:"推理请
 const statuses = {ready:"已就绪",running:"运行中",paused:"已暂停",complete:"已完成",terminated:"已终止"};
 let token="", selected="", current=null, version="", latestJob="", loading=false;
 let defaults=null, profiles=[];
+let capacityGeneration=0, modelCapacities=[], modelCapacityPending=false;
 function field(tag,label,value){
  const wrapper=document.createElement("label"), input=document.createElement(tag);
  input.value=value;wrapper.append(label,input);
@@ -35,12 +36,13 @@ function renderProfiles(){
    remove.onclick=()=>{profiles.splice(index,1);el("agent_count").value=profiles.length;renderProfiles();previewPlan()};
    const [modelLabel,route]=field("select","模型路由","");
    fillModelOptions(route,"跟随默认模型",p.modelRoute);
-   route.onchange=()=>{p.modelRoute=route.value};
+   route.onchange=()=>{p.modelRoute=route.value;refreshModelCapacity()};
    if(isS1()){id.readOnly=true;card.append(idLabel,modelLabel)}
    else card.append(idLabel,check,taskLabel,infoLabel,modelLabel,remove);
    box.append(card);
  });
  el("add-agent").disabled=profiles.length>=Number(el("agent_count").max);
+ refreshModelCapacity();
 }
 function resizeProfiles(){
  const count=el("agent_count").valueAsNumber;
@@ -137,9 +139,48 @@ function previewPlan(){
  el("plan-preview").textContent=inputs.every(k=>el(k).checkValidity())?
   n+" 个 Agent × "+rounds+" 个全局轮次，"+(isS1()?"最多 "+(n*rounds)+" 次行动机会。":"共需完成 "+(n*rounds)+" 个个体轮次。"):"请填写范围内的整数。";
 }
+async function refreshModelCapacity(){
+ if(!defaults)return;
+ const generation=++capacityGeneration;
+ const main=el("default-model-profile").value;
+ const routes=[...new Set(profiles.map(p=>p.modelRoute||main))]
+   .filter(id=>defaults.model_profiles?.[id]?.backend==="llama_cpp");
+ el("model-capacity").hidden=!routes.length;
+ modelCapacities=[];
+ modelCapacityPending=routes.length>0;
+ renderModelCapacity();
+ if(!routes.length)return;
+ const values=await Promise.all(routes.map(async id=>{
+   try{return await api("/api/model-context?profile="+encodeURIComponent(id))}
+   catch{return {profile:id,capacity:null}}
+ }));
+ if(generation!==capacityGeneration)return;
+ modelCapacities=values;modelCapacityPending=false;
+ renderModelCapacity();
+}
+function renderModelCapacity(){
+ const context=el("context").valueAsNumber;
+ const generate=el("generate").valueAsNumber;
+ const capText=modelCapacities.map(r=>{
+   if(r.capacity===null)return r.profile+"：暂未读取到容量";
+   const requested=r.context_override??context, output=r.generate_override??generate;
+   const input=requested-output-r.token_margin;
+   return r.profile+"：每槽 "+r.capacity+" Token · 请求 "+requested+
+     " · 可用输入 "+input+(r.context_override==null?"":"（模型运行控制已保存）")+
+     (requested>r.capacity?" · 超出服务容量":"");
+ });
+ const usable=modelCapacities.filter(r=>r.capacity!==null && r.context_override==null).map(r=>r.capacity);
+ const button=el("apply-model-context");
+ button.disabled=!usable.length;
+ button.dataset.value=usable.length?String(Math.min(...usable)):"";
+ button.textContent=usable.length?"将上下文填为 "+button.dataset.value:"填入每槽容量";
+ el("model-capacity-text").textContent=modelCapacityPending?"正在读取 llama.cpp 每槽容量…":
+   capText.join("；")+"。";
+}
 function updateModelControls(){
  el("recall_tokens").max=Math.max(1,el("context").valueAsNumber-el("generate").valueAsNumber);
  if(defaults)el("default-task").textContent=el("structured_private").checked?defaults.structured_default_task:defaults.default_task;
+ renderModelCapacity();
 }
 function note(text){el("message").textContent=text}
 async function api(url,option){const r=await fetch(url,option);const data=await r.json();if(!r.ok)throw Error(data.error || "请求失败");return data}
@@ -438,6 +479,15 @@ el("load-config").onchange=async e=>{
  finally{e.target.value=""}
 };
 el("start").onclick=()=>{const draft=configurationDraft();if(draft)command("start",draft)};
+el("default-model-profile").onchange=refreshModelCapacity;
+el("refresh-model-context").onclick=refreshModelCapacity;
+el("apply-model-context").onclick=()=>{
+ const capacity=el("apply-model-context").dataset.value;
+ if(!capacity)return;
+ el("context").value=capacity;
+ updateModelControls();
+ el("config-message").textContent="已填入本次实验的上下文容量。你可继续调整单次生成上限。";
+};
 modelInputs.forEach(k=>el(k).oninput=updateModelControls);
 el("structured_private").onchange=updateModelControls;
 el("probe").onclick=()=>{const draft=configurationDraft();if(draft)command("probe",draft)};el("pause").onclick=()=>command("pause");

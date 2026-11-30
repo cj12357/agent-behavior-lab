@@ -24,3 +24,20 @@
 #observed-agents{margin-bottom:16px;padding:8px 16px 12px}
 
 .launch-inputs label[hidden],#s1-options[hidden]{display:none!important}#s1-options{display:flex;flex-wrap:wrap;gap:12px}
+
+.model-capacity{flex:1 1 100%;padding:8px 12px;border:1px solid #b7cfc2;border-radius:8px}.model-capacity p{margin:0 0 8px;font-size:.9rem}
+
+.runtime{margin-bottom:16px;padding:12px 16px}
+.runtime>summary small{margin-left:8px;font-weight:400}
+.runtime-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin:12px 0}
+.runtime fieldset{min-width:0;border:1px solid #b7cfc2;border-radius:8px;padding:10px 12px}
+.runtime legend{font-weight:700}
+.runtime-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;align-items:end}
+.runtime-fields input[type=number],.runtime-fields select{display:block;width:100%}
+.runtime p{font-size:.9rem;margin:8px 0}
+.runtime-table{overflow-x:auto;margin:12px 0}
+.runtime table{border-collapse:collapse;width:100%;font-size:.9rem;text-align:left}
+.runtime caption{text-align:left;font-weight:700;margin-bottom:5px}
+.runtime td,.runtime th{padding:6px 8px;border-bottom:1px solid #dbebe2}
+.runtime pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.runtime-fields label[hidden]{display:none}
