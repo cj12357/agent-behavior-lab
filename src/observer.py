@@ -2,6 +2,7 @@ import json
 import sqlite3
 import os
 from datetime import datetime, timezone
+from .recall import archive
 
 
 def now():
@@ -41,7 +42,9 @@ class Journal:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript("CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, data TEXT);"
-                              "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, data TEXT);")
+                              "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, data TEXT);"
+                              "CREATE TABLE IF NOT EXISTS memories(seq INTEGER PRIMARY KEY, actor TEXT, local_id INTEGER,"
+                              " memory_id TEXT, turn INTEGER, type TEXT, content TEXT, UNIQUE(actor,local_id));")
 
     def load(self):
         return json.loads(self.db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
@@ -51,6 +54,20 @@ class Journal:
         event = {"time": now(), "kind": kind, "global_round": s["slot"] // len(s["agents"]) + 1,
                  "attempt_id": a.get("id"), "actor": a.get("actor"), "turn": a.get("turn"), **details}
         with self.db:
+            if event["actor"] is not None and s["config"].get("memory_mode")=="M1":
+                records = archive(event)
+                if records:
+                    who = event["actor"]
+                    number = self.db.execute("SELECT COALESCE(MAX(local_id),0) FROM memories WHERE actor=?",(who,)).fetchone()[0]
+                    entries = []
+                    for index,(memory_type,data) in enumerate(records,number+1):
+                        entries.append((who,index,f"m{index}",event["turn"],memory_type,dump(data)))
+                    self.db.executemany("INSERT INTO memories(actor,local_id,memory_id,turn,type,content) VALUES(?,?,?,?,?,?)",entries)
+                    event["memory_records"] = [{"memory_id":r[2],"type":r[4]} for r in entries]
+                    if a:
+                        a.setdefault("references",[]).extend(r[2] for r in entries)
+                    if kind=="incomplete_reasoning":
+                        event["record"]["references"].extend(r[2] for r in entries)
             self.db.execute("INSERT OR REPLACE INTO state VALUES(1,?)", (dump(s),))
             cursor = self.db.execute("INSERT INTO events(data) VALUES(?)", (dump(event),))
         with self.log_path.open("a", encoding="utf-8") as f:

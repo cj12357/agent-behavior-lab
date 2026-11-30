@@ -1,9 +1,95 @@
 const el = id => document.getElementById(id);
-const labels = {created:"建立运行",running:"调度开始",request:"推理请求",response:"模型响应",parsed:"解析行动",action:"基础行动",attempt_end:"尝试结束",paused:"已暂停",complete:"已完成",uncertain_closed:"结束不确定尝试"};
-const statuses = {ready:"已就绪",running:"运行中",paused:"已暂停",complete:"已完成"};
+const labels = {created:"建立运行",running:"调度开始",request:"推理请求",response:"模型响应",parsed:"解析行动",action:"基础行动",attempt_end:"尝试结束",paused:"已暂停",complete:"已完成",terminated:"已终止",uncertain_closed:"结束不确定尝试",work_update:"本轮信息反馈",incomplete_reasoning:"生成超限 · 保留未完成思考"};
+const statuses = {ready:"已就绪",running:"运行中",paused:"已暂停",complete:"已完成",terminated:"已终止"};
 let token="", selected="", current=null, version="", latestJob="", loading=false;
-let defaults=null;
+let defaults=null, profiles=[];
+function field(tag,label,value){
+ const wrapper=document.createElement("label"), input=document.createElement(tag);
+ input.value=value;wrapper.append(label,input);
+ return [wrapper,input];
+}
+function renderProfiles(){
+ const box=el("agent-profiles");box.replaceChildren();
+ profiles.forEach((p,index)=>{
+   const card=document.createElement("div");card.className="agent-profile";
+   const [idLabel,id]=field("input","Agent 标识",p.id);
+   id.type="text";id.required=true;id.maxLength=64;id.oninput=()=>{p.id=id.value};
+   const useDefault=document.createElement("input");useDefault.type="checkbox";useDefault.checked=p.task===null;
+   const check=document.createElement("label");check.append(useDefault," 使用全局默认任务");
+   const [taskLabel,task]=field("textarea","独立任务提示词",p.task??"");
+   task.required=true;task.disabled=useDefault.checked;
+   task.oninput=()=>{p.task=task.value};
+   useDefault.onchange=()=>{p.task=useDefault.checked?null:task.value;task.disabled=useDefault.checked};
+   const [infoLabel,info]=field("textarea","私人信息（可留空）",p.private);
+   info.oninput=()=>{p.private=info.value};
+   const remove=document.createElement("button");remove.type="button";remove.textContent="删除 Agent";
+   remove.disabled=profiles.length===1;
+   remove.onclick=()=>{profiles.splice(index,1);el("agent_count").value=profiles.length;renderProfiles();previewPlan()};
+   card.append(idLabel,check,taskLabel,infoLabel,remove);box.append(card);
+ });
+ el("add-agent").disabled=profiles.length>=Number(el("agent_count").max);
+}
+function resizeProfiles(){
+ const count=el("agent_count").valueAsNumber;
+ if(!el("agent_count").checkValidity())return;
+ profiles=profiles.slice(0,count);
+ let serial=1;
+ while(profiles.length<count){
+   const base=defaults.profiles.find(p=>!profiles.some(existing=>existing.id===p.id));
+   if(base){profiles.push({id:base.id,task:base.task,private:base.private});continue}
+   const id="Agent-"+serial++;
+   if(!profiles.some(p=>p.id===id))profiles.push({id,task:null,private:""});
+ }
+ renderProfiles();
+}
+function configurationDraft(){
+ for(const k of [...inputs,...recallInputs,...modelInputs])if(!el(k).reportValidity())return null;
+ for(const field of el("agent-profiles").querySelectorAll("input, textarea")){
+   if(!field.reportValidity())return null;
+ }
+ if(profiles.some(p=>!p.id.trim() || p.id!==p.id.trim() || p.task?.trim()==="") ||
+    new Set(profiles.map(p=>p.id)).size!==profiles.length){
+   el("config-message").textContent="请使用唯一且无首尾空白的标识，并填写已启用的独立任务。";return null;
+ }
+ const available=el("context").valueAsNumber-el("generate").valueAsNumber;
+ if(available<=defaults.token_margin || el("recall_tokens").valueAsNumber>available){
+   el("config-message").textContent="上下文必须容纳生成预算与安全余量，Recall 预算不能超过可用输入空间。";return null;
+ }
+ el("config-message").textContent="";
+ return {condition:el("condition").value,settings:{...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,profiles}};
+}
+function loadConfiguration(draft){
+ const s=draft?.settings, limit=defaults.limits;
+ const context=s?.context??defaults.context, generate=s?.generate??defaults.generate;
+ const temperature=s?.temperature??defaults.temperature;
+ if(!["SMOKE","E01-A","E01-B"].includes(draft?.condition) || !s ||
+    inputs.some(k=>!Number.isSafeInteger(s[k]) || s[k]<(k==="history"||k==="reasoning_history"?0:1)) ||
+    !["M0","M1"].includes(s.memory_mode??"M0") || !["A","A+"].includes(s.feedback_mode??"A") ||
+    !Number.isSafeInteger(context) || !Number.isSafeInteger(generate) || generate<1 ||
+    context-generate<=defaults.token_margin || !Number.isFinite(temperature) || temperature<0 || temperature>2 ||
+    modeFlags.some(k=>s[k]!==undefined && typeof s[k]!=="boolean") ||
+    recallInputs.some(k=>s[k]!==undefined && (!Number.isSafeInteger(s[k]) || s[k]<1 || s[k]>(k==="recall_limit"?50:context-generate))) ||
+    s.rounds>limit.rounds || s.agent_count>(draft.condition==="SMOKE"?1:limit.agents) ||
+    !Array.isArray(s.profiles) || s.profiles.length!==s.agent_count ||
+    s.profiles.some(p=>!p || typeof p.id!=="string" || !p.id || p.id!==p.id.trim() ||
+      p.id.length>64 || typeof p.private!=="string" || (p.task!==null && (typeof p.task!=="string" || !p.task.trim()))) ||
+    new Set(s.profiles.map(p=>p.id)).size!==s.agent_count)throw Error("配置 JSON 缺少有效的实验条件或 Agent 设置。");
+ el("condition").value=draft.condition;conditionDefaults();
+ inputs.forEach(k=>el(k).value=s[k]);
+ el("memory_mode").value=s.memory_mode??defaults.memory_mode??"M0";
+ el("feedback_mode").value=s.feedback_mode??defaults.feedback_mode??"A";
+ el("recall_limit").value=s.recall_limit??defaults.recall_limit??3;
+ el("recall_tokens").value=s.recall_tokens??defaults.recall_tokens??1024;
+ modelInputs.forEach(k=>el(k).value=s[k]??defaults[k]);
+ modeFlags.forEach(k=>el(k).checked=s[k]??defaults[k]??(k==="thinking"));
+ updateModelControls();
+ profiles=s.profiles.map(({id,task,private:info})=>({id,task,private:info}));
+ renderProfiles();previewPlan();
+}
 const inputs=["history","reasoning_history","agent_count","rounds"];
+const recallInputs=["recall_limit","recall_tokens"];
+const modelInputs=["context","generate","temperature"];
+const modeFlags=["thinking","structured_private","inherit_incomplete"];
 function conditionDefaults(){
  if(!defaults)return;
  const short=el("condition").value==="SMOKE";
@@ -12,13 +98,17 @@ function conditionDefaults(){
  el("agent_count").readOnly=short;
  el("rounds").value=short?2:defaults.rounds;
  el("rounds").max=defaults.limits.rounds;
- previewPlan();
+ profiles=[];
+ resizeProfiles();previewPlan();
 }
 function previewPlan(){
  const n=el("agent_count").valueAsNumber, rounds=el("rounds").valueAsNumber;
  el("plan-preview").textContent=inputs.every(k=>el(k).checkValidity())?
-  n+" 个 Agent × "+rounds+" 个全局轮次，共需完成 "+(n*rounds)+" 个个体轮次。"+
-  (defaults && n>defaults.agent_count?"新增个体仅接收共同任务，无额外私人事实。":""):"请填写范围内的整数。";
+  n+" 个 Agent × "+rounds+" 个全局轮次，共需完成 "+(n*rounds)+" 个个体轮次。":"请填写范围内的整数。";
+}
+function updateModelControls(){
+ el("recall_tokens").max=Math.max(1,el("context").valueAsNumber-el("generate").valueAsNumber);
+ if(defaults)el("default-task").textContent=el("structured_private").checked?defaults.structured_default_task:defaults.default_task;
 }
 function note(text){el("message").textContent=text}
 async function api(url,option){const r=await fetch(url,option);const data=await r.json();if(!r.ok)throw Error(data.error || "请求失败");return data}
@@ -85,7 +175,9 @@ function inspectAttempts(){
   const parsed=records.find(e=>e.kind==="parsed");
   const actions=records.filter(e=>e.kind==="action");
   const ended=records.find(e=>e.kind==="attempt_end");
-  el("attempt-title").textContent=req?req.actor+" · 第 "+req.turn+" 轮 · 尝试 #"+req.attempt_id+" · "+(ended?(ended.success?"已计轮":"未计轮"):"待完成"):"等待首次请求";
+  const incomplete=records.some(e=>e.kind==="incomplete_reasoning");
+  const continued=records.some(e=>e.kind==="work_update");
+  el("attempt-title").textContent=req?req.actor+" · 第 "+req.turn+" 轮 · 尝试 #"+req.attempt_id+" · "+(ended?((ended.round_completed??ended.success)?"已计轮":"未计轮"):incomplete?"思考超限 · 续接":continued?"同轮继续":"待完成"):"等待首次请求";
   const evidence=retryEvidence(req,current.events);
   if(evidence)el("attempt-title").textContent+=" · "+evidence;
   const messages=req?.request?.messages??[], sections=req?.memory?.message_sections;
@@ -141,7 +233,7 @@ function summarizeAttempts(box){
       else if(output!==undefined)rows.push("已收到回复，等待解析");
       else rows.push("已登记推理请求，尚无已保存响应");
     }
-    const result=end?(end.success?"已计轮":end.retry_scheduled?"未计轮 · 独立重试":end.yielded?"未计轮 · 已让位":"未计轮"):"待完成";
+    const result=end?((end.round_completed??end.success)?"已计轮":end.retry_scheduled?"未计轮 · 独立重试":end.yielded?"未计轮 · 已让位":"未计轮"):group.some(e=>e.kind==="incomplete_reasoning")?"思考超限 · 续接":group.some(e=>e.kind==="work_update")?"同轮继续":"待完成";
     const entry=line(box,first.actor+" · 第 "+first.turn+" 轮 · 尝试 #"+first.attempt_id+" · "+result,rows.join("\n"),group);
     entry.onclick=()=>{inspectedId=String(first.attempt_id);inspectAttempts();el("inspector").scrollIntoView({block:"start"})};
   }
@@ -160,15 +252,54 @@ function events(){
   }
   if(!box.children.length)box.textContent="当前筛选下暂无事件。";
 }
+function renderCognition(d){
+ const c=d.cognition;
+ el("cognition").hidden=!c;
+ if(!c)return;
+ const token=c.module_tokens??{};
+ el("cognition-data").textContent=[
+   d.memory_mode+" / "+d.feedback_mode+" · "+(c.actor??"—")+" 第 "+(c.turn??"—")+" 个体轮次",
+   "当前请求 · "+({exploration:"自主探索或决策",continuation:"延续未完成推理",technical_retry:"独立技术重试"}[c.mode]??"—"),
+   "模型调用 "+c.calls+"（当前认知步骤 "+c.step+"） · 信息获取 "+c.info+" · 重复 "+c.repeated,
+   "E "+(token.E??"—")+" · R "+(token.R??"—")+" · W "+(token.W??"—")+" Token",
+   "本轮累计 "+c.seconds+" 秒 · 输入 "+c.input+" / 生成 "+c.output+" Token",
+   "思考超限 "+c.incomplete+" · 连续调用 "+c.continuation_calls+" · 技术重试 "+c.technology_retries+" · 完全重复思考 "+c.identical_thoughts,
+   "继承 "+c.inherited_tokens+" 输入 Token · 连续调用生成 "+c.continuation_tokens+" Token / "+c.continuation_seconds+" 秒 · 到达有效行动 "+c.continuation_successes+" 次",
+   "L 原始记录 "+Object.entries(c.long_counts).map(([id,n])=>id+" "+n).join(" · ")
+ ].join("\n");
+ const box=el("recall-results"), details=document.createElement("details");
+ details.open=box.querySelector("details")?.open??false;
+ const title=document.createElement("summary");title.textContent="本轮 Recall 请求与结果 ("+c.recalls.length+")";
+ const pre=document.createElement("pre");pre.textContent=JSON.stringify(c.recalls,null,2);
+ details.append(title,pre);
+ const thoughts=document.createElement("details"), heading=document.createElement("summary"), log=document.createElement("pre");
+ thoughts.open=box.querySelectorAll("details")[1]?.open??false;
+ heading.textContent="未完成思考原始记录 ("+c.unfinished.length+")";log.textContent=JSON.stringify(c.unfinished,null,2);
+ thoughts.append(heading,log);box.replaceChildren(details,thoughts);
+}
 function render(live){
  const d=current,n=d.agents.length, done=Math.floor(d.slot/n);
+ renderCognition(d);
+ const observed=el("observed-profiles");
+ const opened=new Set(observed.dataset.run===d.id?[...observed.querySelectorAll("details[open]")].map(node=>node.dataset.actor):[]);
+ observed.dataset.run=d.id;observed.replaceChildren();
+ for(const agent of d.agent_profiles??[]){
+   const panel=document.createElement("details");panel.className="agent-profile";
+   panel.dataset.actor=agent.id;panel.open=opened.has(agent.id);
+   const title=document.createElement("summary");
+   title.textContent=agent.id+" · "+agent.completed+"/"+d.rounds+" 轮"+(d.active===agent.id?" · 当前尝试":"");
+   const text=document.createElement("pre");
+   text.textContent=(agent.task===null?"全局默认任务":"独立任务")+"\n"+agent.effective_task+
+     "\n\n私人信息\n"+(agent.private||"（空）");
+   panel.append(title,text);observed.append(panel);
+ }
  el("observed-settings").textContent="所选运行 · 经历 "+(d.history??"—")+" 轮 · 思考 "+(d.reasoning_history??"—")+" 轮 · "+n+" 个 Agent · 目标 "+d.rounds+" 个全局轮次";
  el("round").textContent=done+" / "+d.rounds;el("progress").max=d.rounds*n;el("progress").value=d.slot;
  el("count").textContent=d.count;el("incomplete").textContent="已结束的未完成尝试 "+d.incomplete;
  el("rate").textContent=d.executed?Math.round(100*d.ok/d.executed)+"%":"—";
  el("executed").textContent=d.ok+" 成功 / "+d.executed+" 执行 · "+(d.rejected??0)+" 校验失败 · "+d.skipped+" 跳过";
  el("seconds").textContent=d.seconds+" s";el("usage").textContent="Token "+(d.usage.prompt_eval_count??"—")+" / "+(d.usage.eval_count??"—");
- el("status").textContent=(d.status==="running"&&!live?"运行中断":statuses[d.status])+(d.reason?" · "+pauseText(d.reason):"");
+ el("status").textContent=(d.status==="running"&&!live?"运行中断":d.pause_type==="context_resource_insufficient"?"上下文资源不足 · 已暂停":statuses[d.status])+(d.reason?" · "+pauseText(d.reason):"");
  const box=el("world");
  const expanded=new Set(box.dataset.run===d.id?[...box.querySelectorAll("details[open]")].map(node=>node.dataset.file):[]);
  box.dataset.run=d.id;
@@ -205,7 +336,14 @@ async function refresh(){
  if(loading)return;loading=true;
  try{const s=await api("/api/state");token=s.token;el("connection").textContent="本机已连接";
  if(!defaults && s.defaults){
-   defaults=s.defaults;el("history").value=defaults.history;el("reasoning_history").value=defaults.reasoning_history;conditionDefaults();
+   defaults=s.defaults;el("history").value=defaults.history;el("reasoning_history").value=defaults.reasoning_history;
+   el("default-task").textContent=defaults.default_task;
+   modelInputs.forEach(k=>{if(defaults[k]!==undefined)el(k).value=defaults[k]});
+   modeFlags.forEach(k=>el(k).checked=defaults[k]??(k==="thinking"));
+   updateModelControls();
+   for(const key of ["memory_mode","feedback_mode",...recallInputs])if(defaults[key]!==undefined)el(key).value=defaults[key];
+   el("save-config").disabled=el("load-config").disabled=false;
+   conditionDefaults();
  }
  const ids=s.runs.sort((a,b)=>b.created.localeCompare(a.created)).map(r=>r.id);
  if(s.job.id && latestJob!==s.job.id){selected=s.job.id;latestJob=s.job.id}
@@ -214,21 +352,46 @@ async function refresh(){
  el("runs").value=selected || "尚无运行记录";
  el("start").disabled=s.job.busy || !defaults;el("probe").disabled=s.job.busy;
  const r=s.runs.find(x=>x.id===selected),live=s.job.busy && s.job.id===selected;
- el("pause").disabled=!live;el("resume").disabled=!r||s.job.busy||r.status==="complete"||r.uncertain;
- el("resolve").hidden=!(r?.uncertain && !s.job.busy);
+ el("pause").disabled=!live;
+ const ended=r && ["complete","terminated"].includes(r.status);
+ el("resume").disabled=!r||s.job.busy||ended||r.uncertain;
+ el("terminate").disabled=!r||ended||(s.job.busy&&!live);
+ el("resolve").hidden=!(r?.uncertain && !ended && !s.job.busy);
  note(s.protocol==="independent-retry-v1"?s.job.message:"旧版服务，请在修订组观察台启动新实验。");
  const signature=JSON.stringify([r,live]);
  if(r && signature!==version){const d=await api("/api/run?id="+encodeURIComponent(selected));if(d.id===selected){current=d;render(live);version=signature}}
  }catch(e){el("connection").textContent="连接异常";note(e.message)}finally{loading=false}
 }
-el("condition").onchange=conditionDefaults;
-inputs.forEach(k=>el(k).oninput=previewPlan);
-el("start").onclick=()=>{
- for(const k of inputs)if(!el(k).reportValidity())return;
- command("start",{condition:el("condition").value, settings:Object.fromEntries(inputs.map(k=>[k,el(k).valueAsNumber]))});
+el("condition").onchange=()=>{el("review-preset").value="";conditionDefaults()};
+inputs.forEach(k=>el(k).oninput=()=>{
+ if(k==="agent_count")resizeProfiles();
+ previewPlan();
+});
+el("add-agent").onclick=()=>{el("agent_count").value=profiles.length+1;resizeProfiles();previewPlan()};
+el("review-preset").onchange=e=>{
+ const preset=defaults?.presets[e.target.value];
+ if(preset){loadConfiguration(preset);el("config-message").textContent="已加载预设，可展开 Agent 配置查看。"}
 };
-el("probe").onclick=()=>command("probe");el("pause").onclick=()=>command("pause");
+el("save-config").onclick=()=>{
+ const draft=configurationDraft();if(!draft)return;
+ const time=new Date().toISOString().replace(/[:.]/g,"-");
+ saveDownload(JSON.stringify(draft,null,2),"实验配置-"+draft.condition+"-"+time+".json","application/json");
+};
+el("load-config").onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+   if(file.size>256*1024)throw Error("配置文件超过 256 KB。");
+   loadConfiguration(JSON.parse(await file.text()));
+   el("review-preset").value="";el("config-message").textContent="已加载实验配置。";
+ }catch(error){el("config-message").textContent=error.message}
+ finally{e.target.value=""}
+};
+el("start").onclick=()=>{const draft=configurationDraft();if(draft)command("start",draft)};
+modelInputs.forEach(k=>el(k).oninput=updateModelControls);
+el("structured_private").onchange=updateModelControls;
+el("probe").onclick=()=>{const draft=configurationDraft();if(draft)command("probe",draft)};el("pause").onclick=()=>command("pause");
 el("resume").onclick=()=>command("resume",{id:selected});
+el("terminate").onclick=()=>{if(confirm("终止当前选中的运行？已保存的实验记录仍可导出。"))command("terminate",{id:selected})};
 el("resolve").onclick=()=>{if(confirm("结束响应未知的尝试并原位补齐？本次处置会写入日志。"))command("resolve",{id:selected})};
 el("runs").onchange=e=>{selected=e.target.value;version="";el("detail").textContent="选择原始事件查看完整记录。";refresh()};
 el("attempt-picker").onchange=e=>{inspectedId=e.target.value||null;inspectAttempts()};
@@ -239,10 +402,13 @@ function exportName(kind,extension){
  const time=pad(now.getHours())+pad(now.getMinutes())+pad(now.getSeconds())+"-"+String(now.getMilliseconds()).padStart(3,"0");
  return readableRun(current.id)+"_"+kind+"_导出于"+date+"-"+time+"."+extension;
 }
-function downloadText(contents,kind,extension,mime){
+function saveDownload(contents,filename,mime){
  const url=URL.createObjectURL(new Blob([contents],{type:mime}));
- const a=document.createElement("a");a.href=url;a.download=exportName(kind,extension);a.click();
+ const a=document.createElement("a");a.href=url;a.download=filename;a.click();
  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function downloadText(contents,kind,extension,mime){
+ saveDownload(contents,exportName(kind,extension),mime);
 }
 el("export").onclick=()=>downloadText(JSON.stringify(current,null,2),"运行报告","json","application/json");
 el("event-log").onclick=()=>downloadText(current.events.map(e=>JSON.stringify(e)).join("\n")+"\n","事件日志","jsonl","application/x-ndjson");

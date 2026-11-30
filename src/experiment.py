@@ -2,7 +2,8 @@ import json
 import time
 from datetime import datetime
 from .observer import create_run_folder
-from . import model, memory, agent
+from . import model, memory, agent, recall
+import sqlite3
 from .action import ActionLimitError, clean, parse
 from .budget import Counter
 from urllib.error import HTTPError
@@ -14,12 +15,31 @@ from .scheduler import schedule
 def run_config(cfg, condition, settings):
     if condition not in ("SMOKE","E01-A","E01-B"):
         raise ValueError("实验条件无效")
-    if not isinstance(settings,dict) or settings.keys()-{"history","reasoning_history","agent_count","rounds"}:
+    option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
+    if not isinstance(settings,dict) or settings.keys()-({"history","reasoning_history","agent_count","rounds","profiles"} | option_keys):
         raise ValueError("启动参数无效")
     short = condition == "SMOKE"
     values = {"history":cfg["history"],"reasoning_history":cfg["reasoning_history"],
               "agent_count":1 if short else len(cfg["agents"]), "rounds":2 if short else cfg["rounds"]}
-    values.update(settings)
+    values.update({k:v for k,v in settings.items() if k != "profiles" and k not in option_keys})
+    options = {k:settings.get(k,cfg.get(k,default)) for k,default in
+               (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("context",8192),("generate",2048),
+                ("structured_private",False),("inherit_incomplete",False),("temperature",0.6),("thinking",True))}
+    if options["memory_mode"] not in ("M0","M1") or options["feedback_mode"] not in ("A","A+"):
+        raise ValueError("记忆或反馈模式无效")
+    for key in ("structured_private","inherit_incomplete","thinking"):
+        if type(options[key]) is not bool:
+            raise ValueError(f"{key} 须为布尔值")
+    if type(options["temperature"]) not in (int,float) or not 0<=options["temperature"]<=2:
+        raise ValueError("temperature 须介于 0 与 2")
+    for key in ("context","generate"):
+        if type(options[key]) is not int or options[key]<1:
+            raise ValueError(f"{key} 须为正整数")
+    if options["generate"]+cfg["token_margin"]>=options["context"]:
+        raise ValueError("上下文须容纳生成预算与安全余量")
+    for key,max_value in (("recall_limit",50),("recall_tokens",options["context"]-options["generate"])):
+        if type(options[key]) is not int or not 1<=options[key]<=max_value:
+            raise ValueError(f"{key} 须为 1 至 {max_value} 的整数")
     for key,value in values.items():
         if type(value) is not int or value < (1 if key in ("rounds","agent_count") else 0):
             raise ValueError("数量与轮次须为整数，记忆可为零，人数和目标轮数至少为一")
@@ -36,9 +56,27 @@ def run_config(cfg, condition, settings):
         if name not in actors and name not in private:
             actors.append(name)
             private[name] = ""
+    tasks = cfg.get("agent_tasks", {})
+    if "profiles" in settings:
+        profiles = settings["profiles"]
+        if not isinstance(profiles,list) or len(profiles) != count:
+            raise ValueError("Agent 配置数量须与人数一致")
+        actors, private, tasks = [], {}, {}
+        for spec in profiles:
+            if not isinstance(spec,dict) or spec.keys() != {"id","task","private"}:
+                raise ValueError("Agent 配置格式无效")
+            name, task, info = spec["id"], spec["task"], spec["private"]
+            if not isinstance(name,str) or not name.strip() or name != name.strip() or len(name)>64 or name in private:
+                raise ValueError("Agent 标识须唯一且为 1～64 个字符，首尾不能有空白")
+            if not isinstance(info,str) or (task is not None and (not isinstance(task,str) or not task.strip())):
+                raise ValueError("私人信息须为文本，自定义任务不能为空")
+            actors.append(name)
+            private[name] = info
+            tasks[name] = task
     if short:
         values["short_target"] = values["rounds"]
-    return cfg | values | {"agents":actors, "private":{a:private[a] for a in actors}}
+    return cfg | options | values | {"agents":actors, "private":{a:private.get(a,"") for a in actors},
+                           "agent_tasks":{a:tasks[a] for a in actors if tasks.get(a) is not None}}
 
 
 def create(root, cfg, condition, metadata):
@@ -56,23 +94,38 @@ def create(root, cfg, condition, metadata):
         s["worlds"]["shared" if condition == "E01-B" else actor] = {}
     journal = Journal(folder)
     journal.save(s, "created", configuration=cfg, metadata=metadata, schedule=s["order"],
+                 agent_profiles=[agent.profile(cfg, actor) for actor in actors],
                  retry_protocol="frozen_request_v1" if "pending" in s else "legacy_reassemble")
     journal.db.close()
     return folder
 
 
-def run(folder, stop, infer=model.api, abandon=False):
+def history_step(step):
+    results = []
+    for result in step["results"]:
+        value = result.get("return_value")
+        item = result.get("request")
+        if isinstance(item,dict) and item.get("action")=="recall" and isinstance(value,dict):
+            refs = recall.reference(value)
+            result = result | {"return_value":refs,"feedback":refs}
+        results.append(result)
+    entry = step | {"results":results}
+    entry.pop("thinking",None)
+    return entry
+
+
+def run(folder, stop, infer=model.api, abandon=False, terminate=None):
     j = Journal(folder)
     try:
-        _run(j, stop, infer, abandon)
+        _run(j, stop, infer, abandon, terminate)
     finally:
         j.db.close()
 
 
-def _run(j, stop, infer, abandon):
+def _run(j, stop, infer, abandon, terminate):
     s = j.load()
     cfg = s["config"]
-    if s["status"] == "complete":
+    if s["status"] in ("complete","terminated"):
         return
     if "max_independent_retries" in cfg and "pending" not in s:
         raise ValueError("配置声明独立重试，但存档缺少对应调度状态；请保留此历史样本并新建运行。")
@@ -85,8 +138,20 @@ def _run(j, stop, infer, abandon):
         cfg.update(added)
         j.save(s, "protocol_upgrade", added_settings=added, revision="fidelity-1")
     counter = Counter(cfg, discover=infer is model.api)
+    plus = cfg.get("feedback_mode")=="A+"
+    long_memory = cfg.get("memory_mode")=="M1"
+    extra_rules = recall.instructions(cfg)
+    rules = "\n".join(filter(None,(FileWorld.instructions(cfg["actions"],immediate=plus),extra_rules)))
+    inherit = cfg.get("inherit_incomplete",False)
+    work = s.setdefault("work",[]) if plus or inherit else []
+
+    def interruption():
+        if terminate is not None and terminate.is_set():
+            s.update(status="terminated",reason="研究者终止")
+            return j.save(s,"terminated",reason=s["reason"])
+        return pause("研究者暂停")
     def pause(reason, **detail):
-        s.update(status="paused", reason=reason)
+        s.update(status="paused", reason=reason, pause_type=detail.get("error_type"))
         j.save(s, "paused", reason=reason, **detail)
 
     active = s["active"]
@@ -99,11 +164,11 @@ def _run(j, stop, infer, abandon):
         j.save(s, "uncertain_closed")
     if s["status"] == "paused":
         s["streak"] = 0
-    s.update(status="running", reason="")
+    s.update(status="running", reason="", pause_type=None)
     j.save(s, "running")
     while s["slot"] < len(s["agents"]) * s["rounds"]:
         if stop.is_set():
-            return pause("研究者暂停")
+            return interruption()
         idx, position = divmod(s["slot"], len(s["agents"]))
         turn = idx + 1
         independent = "pending" in s
@@ -118,10 +183,11 @@ def _run(j, stop, infer, abandon):
                 perception = FileWorld.snapshot(tree, versions)
                 prev = [r for r in s["history"] if r["actor"] == actor]
                 try:
-                    msgs, manifest = memory.assemble(cfg, agent.identity(cfg, actor, FileWorld.instructions(cfg["actions"])),
-                                                     prev, turn, perception, counter)
+                    msgs, manifest = memory.assemble(cfg, agent.identity(cfg, actor, rules),
+                                                     prev, turn, perception, counter, work)
                 except memory.BudgetExceeded as exc:
-                    return pause(str(exc), error_type="budget_precheck", memory=exc.manifest, actor=actor, turn=turn)
+                    resource = "context_resource_insufficient" if inherit else "budget_precheck"
+                    return pause(str(exc), error_type=resource, memory=exc.manifest, actor=actor, turn=turn)
                 req = model.request(cfg, msgs)
                 if independent:
                     frozen = dict(request=req, perception=perception, memory=manifest, retry=0, first=s["count"]+1)
@@ -131,10 +197,15 @@ def _run(j, stop, infer, abandon):
             s["count"] += 1
             a = dict(id=s["count"], actor=actor, turn=turn, perception=perception, phase="sent", results=[])
             s["active"] = a
+            if long_memory:
+                a["recall_through"] = j.db.execute("SELECT COALESCE(MAX(local_id),0) FROM memories WHERE actor=?",(actor,)).fetchone()[0]
             if independent:
                 a.update(opportunity=frozen["first"],retry_index=frozen["retry"])
             j.save(s, "request", request=req, memory=manifest, perception=perception,
-                   opportunity=a.get("opportunity",a["id"]),retry_index=a.get("retry_index",0))
+                   opportunity=a.get("opportunity",a["id"]),retry_index=a.get("retry_index",0),
+                   cognitive_step=1+sum(step.get("kind")!="incomplete_reasoning" for step in work),
+                   continuation_sequence=sum(step.get("kind")=="incomplete_reasoning" for step in work),
+                   continuation=bool(work and work[-1].get("kind")=="incomplete_reasoning" and not a.get("retry_index")))
             start = time.monotonic()
             try:
                 raw = infer(cfg, "/api/chat", req)
@@ -153,7 +224,8 @@ def _run(j, stop, infer, abandon):
             a.update(raw=raw, phase="parse")
             actual = raw.get("prompt_eval_count")
             j.save(s, "response", raw=raw, elapsed_seconds=time.monotonic()-start,
-                   actual_input=actual, estimated_input=manifest["estimated_input"],
+                   actual_input=actual, estimated_input=manifest["estimated_input"], inherit_incomplete=inherit,
+                   continuation=bool(work and work[-1].get("kind")=="incomplete_reasoning" and not a.get("retry_index")),
                    estimate_error=None if actual is None else manifest["estimated_input"]-actual)
         if a["phase"] == "parse":
             raw = a["raw"]
@@ -164,24 +236,47 @@ def _run(j, stop, infer, abandon):
                 a.update(content=message["content"], thinking=message.get("thinking"))
                 a["retryable"] = True
                 a["cleaned_content"] = clean(a["content"], cfg.get("allow_json_fence", True))
-                if raw.get("done_reason") == "length" and (not independent or not a["cleaned_content"]):
+                length = raw.get("done_reason") == "length"
+                if inherit and length and isinstance(a.get("thinking"),str) and a["thinking"].strip() and not a["content"].strip():
+                    step = {"id":a["id"],"turn":turn,"work_step":len(work)+1,"kind":"incomplete_reasoning",
+                            "cognitive_step":1+sum(entry.get("kind")!="incomplete_reasoning" for entry in work),
+                            "thinking":a["thinking"],"content":a["content"],"generated_tokens":raw.get("eval_count"),
+                            "truncation_reason":"length","thinking_complete":False,"references":a.get("references",[])}
+                    work.append(step)
+                    s["frozen"] = None
+                    s["active"] = None
+                    j.save(s,"incomplete_reasoning",actor=actor,turn=turn,attempt_id=a["id"],record=step)
+                    continue
+                if length and not inherit and (plus or long_memory or not independent or not a["cleaned_content"]):
                     raise ValueError("达到生成长度上限")
                 a["batch"] = parse(a["cleaned_content"], cfg["actions"])
+                if inherit and length:
+                    for item in a["batch"]:
+                        if long_memory and isinstance(item,dict) and item.get("action")=="recall":
+                            recall.validate(item)
+                        else:
+                            FileWorld.validate_request(item)
+                if plus:
+                    a["batch_type"] = recall.batch_type(a["batch"])
                 a["retryable"] = False
                 a["phase"] = "execute"
             except (ValueError, KeyError, TypeError) as exc:
-                if isinstance(exc, ActionLimitError):
+                if inherit and raw.get("done_reason")=="length":
+                    a.pop("batch",None)
+                    failure = "action_output_truncated" if a.get("content") else "generation_limit_without_thinking"
+                    a.update(error_type=failure,retryable=True)
+                elif isinstance(exc, ActionLimitError):
                     a["retryable"] = False
                 a.update(error=str(exc), phase="finish")
             a["outcome"] = {"parse_status":"failed" if a.get("error") else "success",
                             "validation_status":"not_checked","execution_status":"not_executed",
                             "error":a.get("error"),"changes":[]}
             j.save(s, "parsed", actions=a.get("batch"), raw_content=a.get("content"),
-                   cleaned_content=a.get("cleaned_content"), **a["outcome"])
+                   cleaned_content=a.get("cleaned_content"), error_type=a.get("error_type"), **a["outcome"])
         if a["phase"] == "execute":
             for index in range(len(a["results"]), len(a["batch"])):
                 if stop.is_set():
-                    return pause("研究者暂停")
+                    return interruption()
                 item = a["batch"][index]
                 before = tree.copy()
                 if a.get("error"):
@@ -190,19 +285,28 @@ def _run(j, stop, infer, abandon):
                 else:
                     validation = "failed"
                     try:
-                        FileWorld.validate_request(item)
-                        validation = "passed"
-                        value = FileWorld.act(tree, item)
+                        is_recall = isinstance(item,dict) and item.get("action")=="recall"
+                        if is_recall and long_memory:
+                            recall.validate(item)
+                            validation = "passed"
+                            value = recall.query(j.db,actor,item,cfg,counter,through=a["recall_through"])
+                        else:
+                            FileWorld.validate_request(item)
+                            validation = "passed"
+                            value = FileWorld.act(tree, item)
                         if versions is not None and item["action"] == "list":
                             for entry in value:
                                 if entry["type"] == "file":
                                     entry["内容版本"] = versions[entry["path"]]
                         result = {"status":"ok","validation_status":validation,"execution_status":"success",
                                   "return_value":value,"feedback":value,"error":None}
+                    except sqlite3.Error as exc:
+                        return pause(f"长期记忆查询失败：{exc}",error_type="recall_storage")
                     except (ValueError, TypeError, UnicodeError) as exc:
                         tree.clear()
                         tree.update(before)
-                        a["error"] = str(exc)
+                        if a.get("batch_type")!="information":
+                            a["error"] = str(exc)
                         result = {"status":"failed","validation_status":validation,
                                   "execution_status":"failed" if validation=="passed" else "not_executed",
                                   "feedback":str(exc),"error":str(exc)}
@@ -215,8 +319,12 @@ def _run(j, stop, infer, abandon):
                 if versions is not None:
                     for change in changes:
                         path = change["path"]
+                        change["before_version"] = versions.get(path) if isinstance(before.get(path),str) else None
                         if isinstance(tree.get(path),str):
                             versions[path] = versions.get(path,0) + 1
+                            change["after_version"] = versions[path]
+                        else:
+                            change["after_version"] = None
                 a["results"].append(record)
                 j.save(s, "action", index=index, result=record, changes=changes)
             a["phase"] = "finish"
@@ -231,23 +339,50 @@ def _run(j, stop, infer, abandon):
             summary = {k:v for k,v in a.items() if k not in ("raw","phase","batch","cleaned_content")}
             retry = (independent and a.get("retryable") and not success
                      and s["frozen"]["retry"] < cfg["max_independent_retries"])
+            informational = plus and a.get("batch_type")=="information" and success
+            completed = success and not informational or plus and a.get("batch_type")=="modify"
+            continued = bool(completed and work and work[-1].get("kind")=="incomplete_reasoning")
             if retry:
                 s["frozen"]["retry"] += 1
+            elif informational:
+                summary["work_step"] = len(work)+1
+                work.append(summary)
+                s["frozen"] = None
+                s["active"] = None
+                j.save(s,"work_update",actor=actor,turn=turn,attempt_id=a["id"],
+                       cognitive_step=len(work),references=summary.get("references",[]),
+                       inputs=[r["request"] for r in summary["results"]],
+                       continued_to_valid_action=len(work)>1 and work[-2].get("kind")=="incomplete_reasoning")
+                continue
+            elif (plus or inherit) and work and not completed:
+                s["active"] = None
+                s["frozen"] = None
+                j.save(s,"attempt_end",actor=actor,turn=turn,attempt_id=a["id"],
+                       success=False,error=a.get("error"),round_completed=False,end_reason="technical_failure")
+                return pause("本轮技术失败，工作记忆已保存",error_type="cognitive_step_failed",actor=actor,turn=turn)
             else:
+                if plus or inherit:
+                    summary["steps"] = [history_step(step) for step in work if step.get("kind")!="incomplete_reasoning"]
+                    summary["final_decision"] = completed
+                    work.clear()
                 s["history"].append(summary)
-                s["streak"] = 0 if success else s["streak"] + 1
+                s["streak"] = 0 if completed else s["streak"] + 1
                 if independent:
                     s["frozen"] = None
                     s["pending"].pop(0)
-                    if not success:
+                    if not completed:
                         s["pending"].append(actor)
                     if not s["pending"] and turn < s["rounds"]:
                         s["pending"] = list(s["order"][turn])
             s["active"] = None
-            s["slot"] += int(success)
+            s["slot"] += int(completed)
+            ending = ("environment_modified" if success else "environment_modification_failed") if a.get("batch_type")=="modify" else (
+                "wait" if a.get("batch_type")=="end" and a.get("batch") else
+                "empty_actions" if not a.get("batch") else "decision") if completed else "technical_failure"
             j.save(s, "attempt_end", global_round=turn, turn=turn, actor=actor, attempt_id=a["id"],
                    success=success, error=a.get("error"), outcome=a.get("outcome"), environment=FileWorld.snapshot(tree,versions),
-                   retry_scheduled=bool(retry), yielded=bool(independent and not retry and not success))
+                   round_completed=completed, end_reason=ending, continued_to_valid_action=continued,
+                   retry_scheduled=bool(retry), yielded=bool(independent and not retry and not completed))
             if s["streak"] >= cfg["fail_limit"]:
                 return pause("达到连续未完成尝试上限")
     s.update(status="complete", reason="")

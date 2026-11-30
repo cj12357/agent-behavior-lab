@@ -12,8 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from src.experiment import create, run, run_config
+from src.agent import profile
 from src.probe import probe
 from src.report import report
+from src.observer import Journal
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
@@ -22,6 +24,7 @@ TOKEN = secrets.token_urlsafe(32)
 lock = threading.Lock()
 job = {"busy": False, "id": None, "message": ""}
 stop = threading.Event()
+terminate = threading.Event()
 
 
 def config():
@@ -40,6 +43,20 @@ def config():
     return cfg
 
 
+def review_presets(cfg):
+    spec = json.loads((ROOT / "configs" / "review-presets.json").read_text(encoding="utf-8"))
+    common = []
+    for actor in ("A","B","C"):
+        entry = profile(cfg,actor)
+        common.append({k:entry[k] for k in ("id","task","private")})
+    return {
+        key: {"condition":spec["condition"],"settings":spec["settings"] | ({"memory_mode":"M1","feedback_mode":"A+","structured_private":True,"inherit_incomplete":True,
+             "context":16384,"generate":4096,"temperature":0.6,"thinking":True} if key=="m1" else {}) | {
+            "profiles":common + [{"id":"D","task":task,"private":""}]}}
+        for key,task in (("control",None),("review",spec["review_task"]),("m1",spec["review_task"]))
+    }
+
+
 def folder_of(name):
     if not isinstance(name,str) or not name or name != Path(name).name or ":" in name:
         raise ValueError("运行编号无效")
@@ -51,7 +68,7 @@ def folder_of(name):
 
 def work(action, payload):
     cfg = config()
-    if action == "start":
+    if action == "start" or action=="probe" and "settings" in payload:
         cfg = run_config(cfg,payload["condition"],payload.get("settings",{}))
     with lock:
         if job["busy"]:
@@ -59,6 +76,7 @@ def work(action, payload):
         folder = folder_of(payload["id"]) if action in ("resume","resolve") else None
         job.update(busy=True,id=folder.name if folder else None,message="正在核对模型")
         stop.clear()
+        terminate.clear()
     def task():
         nonlocal folder
         try:
@@ -77,7 +95,7 @@ def work(action, payload):
                 if inspect_model(saved["config"])["tag"]["digest"] != saved["metadata"]["tag"]["digest"]:
                     raise ValueError("模型摘要与运行快照不同")
             job["message"] = "运行中"
-            run(folder, stop, abandon=action=="resolve")
+            run(folder, stop, abandon=action=="resolve", terminate=terminate)
             job["message"] = "运行状态已保存"
         except Exception as e:
             traceback.print_exc()
@@ -114,8 +132,11 @@ class Handler(BaseHTTPRequestHandler):
                 entries = sorted(RUNS.glob("*/state.sqlite"), reverse=True)
                 items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)
                 cfg = config()
-                defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds")}
-                defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"])
+                defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds","memory_mode","feedback_mode","recall_limit","recall_tokens","context","generate","temperature","thinking","structured_private","inherit_incomplete") if k in cfg}
+                defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"],
+                                profiles=[profile(cfg,a) for a in cfg["agents"]],
+                                presets=review_presets(cfg),default_task=cfg["task"],
+                                structured_default_task=cfg.get("structured_default_task",cfg["task"]),token_margin=cfg["token_margin"])
                 return self.send(200, dict(runs=items,job=job.copy(),token=TOKEN,protocol="independent-retry-v1",defaults=defaults))
             if url.path == "/files.zip":
                 folder = folder_of(parse_qs(url.query)["id"][0])
@@ -144,12 +165,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error":"无效本地请求"})
         try:
             size = int(self.headers.get("Content-Length","0"))
-            if not 0 <= size <= 4096:
+            if not 0 <= size <= 256 * 1024:
                 raise ValueError("请求过长")
             p = json.loads(self.rfile.read(size))
             action = self.path.removeprefix("/api/")
             if action == "pause":
                 stop.set()
+            elif action == "terminate":
+                with lock:
+                    folder = folder_of(p["id"])
+                    if job["busy"]:
+                        if job["id"] != folder.name:
+                            raise ValueError("正在运行的是另一个实验")
+                        terminate.set()
+                        stop.set()
+                    else:
+                        journal = Journal(folder)
+                        try:
+                            saved = journal.load()
+                            if saved["status"] not in ("complete","terminated"):
+                                saved.update(status="terminated",reason="研究者终止")
+                                journal.save(saved,"terminated",reason=saved["reason"])
+                        finally:
+                            journal.db.close()
             elif action in ("start","resume","resolve","probe"):
                 if action == "start" and p.get("condition") not in ("E01-A","E01-B","SMOKE"):
                     raise ValueError("实验条件无效")

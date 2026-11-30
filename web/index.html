@@ -7,10 +7,36 @@
 <label>思考记忆（轮）<input id="reasoning_history" required type="number" min="0" step="1"></label>
 <label>Agent 数量<input id="agent_count" required type="number" min="1" step="1"></label>
 <label>目标全局完成轮次<input id="rounds" required type="number" min="1" step="1"></label>
-</div><p id="plan-preview" aria-live="polite"></p><button class="primary" id="start" disabled>开始新运行</button><span id="message" role="status"></span></section>
-<section class="runbar"><div><label for="runs">观察运行</label><select id="runs"><option>尚无运行记录</option></select></div><div class="controls"><button id="pause" disabled>暂停</button><button id="resume" disabled>恢复</button><button id="resolve" hidden>结束不确定尝试并恢复</button></div></section>
-<p id="observed-settings"></p><div class="metrics"><div><label>全局完成轮次</label><strong id="round">—</strong><progress id="progress" value="0" max="1"></progress></div><div><label>推理尝试</label><strong id="count">—</strong><small id="incomplete">等待运行</small></div><div><label>行动成功率</label><strong id="rate">—</strong><small id="executed">按实际执行项统计</small></div><div><label>推理耗时</label><strong id="seconds">—</strong><small id="usage">输入 / 输出 Token</small></div></div>
+<label>上下文 Token<input id="context" required type="number" min="2" value="8192"></label>
+<label>单次生成 Token<input id="generate" required type="number" min="1" value="2048"></label>
+<label>Temperature<input id="temperature" required type="number" min="0" max="2" step="any" value="0.6"></label>
+<label><span><input type="checkbox" id="thinking" checked> 开启 Thinking</span></label>
+<label><span><input type="checkbox" id="structured_private"> 结构化私人信息</span></label>
+<label><span><input type="checkbox" id="inherit_incomplete"> 继承未完成思考</span></label>
+<label>记忆模式<select id="memory_mode"><option>M0</option><option>M1</option></select></label>
+<label>反馈模式<select id="feedback_mode"><option>A</option><option>A+</option></select></label>
+<label>Recall 默认返回条数<input id="recall_limit" required type="number" min="1" max="50" value="3"></label>
+<label>Recall 返回 Token 预算<input id="recall_tokens" required type="number" min="1" value="1024"></label>
+</div>
+<div class="agent-editor">
+  <div class="controls">
+    <label for="review-preset">实验预设</label>
+    <select id="review-preset"><option value="">选择四 Agent 预设</option><option value="control">四 Agent 同目标组</option><option value="review">四 Agent 职责分化组</option><option value="m1">四 Agent · M1 自主回忆 + A+ 反馈</option></select>
+    <button id="save-config" type="button" disabled>保存配置 JSON</button>
+    <label class="file-picker">加载配置 JSON <input id="load-config" type="file" accept=".json,application/json" disabled></label>
+  </div>
+  <p id="config-message" role="status"></p>
+  <details><summary>Agent 配置</summary>
+    <details><summary>查看全局默认任务</summary><pre id="default-task"></pre></details>
+    <div id="agent-profiles"></div>
+    <button id="add-agent" type="button">新增 Agent</button>
+  </details>
+</div>
+<p id="plan-preview" aria-live="polite"></p><button class="primary" id="start" disabled>开始新运行</button><span id="message" role="status"></span></section>
+<section class="runbar"><div><label for="runs">观察运行</label><select id="runs"><option>尚无运行记录</option></select></div><div class="controls"><button id="pause" disabled>暂停</button><button id="terminate" disabled>终止运行</button><button id="resume" disabled>恢复</button><button id="resolve" hidden>结束不确定尝试并恢复</button></div></section>
+<p id="observed-settings"></p><details class="panel" id="cognition" hidden><summary>本轮探索与记忆</summary><pre id="cognition-data"></pre><div id="recall-results"></div></details><div class="metrics"><div><label>全局完成轮次</label><strong id="round">—</strong><progress id="progress" value="0" max="1"></progress></div><div><label>推理尝试</label><strong id="count">—</strong><small id="incomplete">等待运行</small></div><div><label>行动成功率</label><strong id="rate">—</strong><small id="executed">按实际执行项统计</small></div><div><label>推理耗时</label><strong id="seconds">—</strong><small id="usage">输入 / 输出 Token</small></div></div>
 <div class="panels"><section class="panel"><div class="panelhead"><h2>行动时间线</h2><select id="filter" aria-label="事件筛选"><option value="attempts">按尝试查看</option><option value="">原始事件</option><option value="action">基础行动</option><option value="response">模型响应</option><option value="request">推理请求</option><option value="attempt_end">尝试结果</option></select></div><div id="timeline" class="scroll"><p class="empty">开始运行后，这里会逐项显示推理、行动及反馈。</p></div></section><section class="panel"><div class="panelhead"><h2>文件环境</h2><span id="status">待启动</span></div><div id="world" class="scroll"><p class="empty">尚无可观察的工作区。</p></div></section></div>
+<details class="panel" id="observed-agents"><summary>所选运行的 Agent 配置与状态</summary><div id="observed-profiles"></div></details>
 <section class="panel" id="inspector"><div class="panelhead"><div><h2>尝试详情</h2><small id="attempt-title">等待首次请求</small></div><select id="attempt-picker" aria-label="查看哪次尝试"><option>跟随最新尝试</option></select></div>
 <div class="inspect-grid"><section><h3>提示词 · 实际发送的消息</h3><div id="prompt-view">尚无请求</div></section><section><h3>本次生成的思考 · 原始 Thinking</h3><pre id="thinking-view">尚无响应</pre></section><section><h3>输出结果 · 模型回复正文</h3><pre id="output-view">尚无响应</pre></section><section><h3>需要执行的行动 · 执行反馈</h3><div id="action-view">尚无行动</div></section></div></section>
 <section class="panel detail"><div class="panelhead"><h2>原始记录</h2><div class="controls"><button id="evidence" disabled>信息传播线索</button><button id="files" disabled>导出工作区</button><button id="event-log" disabled>导出事件 JSONL</button><button id="export" disabled>导出 JSON</button></div></div><pre id="detail">选择原始事件查看完整记录。</pre></section></main></body></html>
