@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Behavior Lab · 研究工作台</title><link rel="stylesheet" href="/studio.css"><script defer src="/studio.js"></script></head>
+<body>
+<header class="bar"><a class="brand" href="/">Agent Behavior Lab</a><span>V2 研究工作台</span><a class="legacy" href="/legacy">旧实验观察台 ↗</a></header>
+<div class="shell">
+<aside><nav aria-label="主导航">
+<a href="#library" data-page="library">模块库<small>Module Library</small></a>
+<a href="#builder" data-page="builder">实验配置<small>Experiment Builder</small></a>
+<a href="#runs" data-page="runs">运行管理<small>Experiment Runs</small></a>
+<a href="#observer" data-page="observer">实验观测<small>Observer</small></a>
+<a href="#models" data-page="models">模型管理<small>Model Management</small></a>
+</nav></aside>
+<main>
+<p id="notice" role="status" hidden></p>
+<section id="library"><h1>模块库</h1><div class="tools"><label>模块<select id="library-module"></select></label><label>查找组件<input type="search" id="library-search" placeholder="组件名称或 ID"></label></div><div id="library-list"></div></section>
+<section id="builder" hidden><h1>实验配置</h1>
+<div class="card"><div class="tools">
+<label>历史保存和示例<select id="preset-picker"></select></label><button id="new-preset">新建</button><button id="copy-preset">复制</button><button id="save-preset">保存</button><label class="file">导入 JSON<input id="import-preset" type="file" accept=".json,application/json"></label><button id="export-preset">导出 JSON</button></div>
+<div class="tools"><label>预设 ID<input id="preset-id" maxlength="64"></label><span id="revision"></span></div></div>
+<div class="builder-grid">
+<div><details open class="card"><summary>实验共享组件</summary><div id="shared-components"></div></details>
+<details class="card"><summary>Agent 默认能力</summary><div id="default-components"></div></details></div>
+<div><details open class="card"><summary>逐 Agent 配置</summary><div class="tools"><label>Agent<select id="agent-picker"></select></label><button id="add-agent">新增 Agent</button><button id="remove-agent" class="quiet">删除选中 Agent</button></div><div id="agent-components"></div></details></div>
+</div>
+<div class="card"><div class="tools"><button id="compile" class="primary">编译并检查</button><button id="start-v2">启动新版运行</button><span id="compile-message"></span></div><div id="matrix"></div><div id="effective"></div></div>
+</section>
+<section id="runs" hidden><h1>运行管理</h1><div class="tools"><button id="refresh-runs">刷新</button><a href="#builder">配置并启动</a><a href="/legacy">打开旧实验入口 ↗</a></div><p id="job-status" role="status"></p><div class="card table-wrap" id="run-list"></div>
+<div class="card" id="run-controls" hidden><h2>所选运行</h2><p id="run-label"></p><div class="tools"><button id="pause-run">暂停</button><button id="resume-run">恢复</button><button id="resolve-run">处置未知响应并恢复</button><button id="terminate-run">终止</button><button id="observe-run" class="primary">打开实验观测</button></div><div id="run-snapshot"></div></div>
+</section>
+<section id="observer" hidden><h1>实验观测</h1><div class="tools"><label>运行<select id="observe-picker"></select></label><label>Agent<select id="event-agent"></select></label><label>事件类型<select id="event-kind"></select></label><button id="export-report">导出报告</button><button id="export-events">导出事件 JSONL</button></div>
+<div class="card" id="observer-summary"></div>
+<div class="observer-grid"><div class="card"><h2>行动时间线</h2><div class="tools"><button id="prev-events">较早事件</button><button id="next-events">较晚事件</button></div><div id="timeline"></div></div><div class="card"><h2>事件详情</h2><div id="event-detail"></div></div></div>
+<div id="observer-extra"></div></section>
+<section id="models" hidden><h1>模型管理</h1>
+<div class="card"><h2>模型路由</h2><div class="tools"><label>已登记路由<select id="router-picker"></select></label><button id="route-new">新增路由</button><button id="route-save">保存路由</button><button id="route-probe">检查连接</button></div><p id="route-status" role="status"></p><div id="route-edit"></div></div>
+<h2>请求默认值与本地服务</h2><iframe id="runtime-frame" title="模型运行和推理参数控制"></iframe></section>
+</main></div></body></html>

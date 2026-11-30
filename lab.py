@@ -8,17 +8,25 @@ import sys
 import threading
 import traceback
 import webbrowser
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from src.experiment import create, run, run_config
 from src.agent import profile
+from src.action import unique_object
 from src.probe import probe_run, verify_resume
 from src.model import PROFILE_FIELDS, adapter, api as model_api, llama_context, route
 from src.report import report
-from src.runtime_manager import RuntimeManager, apply_request_preferences, runtime_lease
+from src.runtime_manager import RuntimeManager, apply_request_preferences, read_state as read_runtime_state, runtime_lease
 from src.observer import Journal
 from src import s1
+from src.platform_config.catalog import REGISTRY
+from src.platform_config.compiler import ConfigError, compile_config, schema_description
+from src.platform_config.legacy import compile_legacy
+from src.platform_runtime.bindings import implementation_directory
+from src.platform_runtime.web_control import WebControl, atomic_json, fingerprint, load_json
+from src.backends import ADAPTERS
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
@@ -105,6 +113,68 @@ def runtime_request_in_use(cfg):
                 k:effective.get("sampling",{}).get(k) for k in ("top_k","top_p")}
 
 
+def configuration_preview(payload):
+    if not isinstance(payload, dict) or payload.keys() != {"format", "spec"}:
+        raise ConfigError("request", "须提供 format 与 spec")
+    base = config(runtime_preferences=False)
+    profiles = base["model_profiles"]
+    runtime = read_runtime_state(RUNTIME_DIR)
+    saved = runtime.get("requests", {})
+    preferences = {}
+    for name, values in saved.items():
+        if name in profiles:
+            preferences[name] = {k: v for k, v in values.items() if k not in ("top_k", "top_p")}
+            sampling = {k: values[k] for k in ("top_k", "top_p") if k in values}
+            if sampling:
+                preferences[name]["sampling"] = sampling
+    if payload["format"] == "v2":
+        return compile_config(payload["spec"], profiles=profiles, preferences=preferences)
+    if payload["format"] == "legacy":
+        effective_profiles = apply_request_preferences(base, RUNTIME_DIR, state=runtime)["model_profiles"]
+        return compile_legacy(payload["spec"], base=base | {"model_profiles": effective_profiles},
+                              resource_spec=s1_spec(), changed_by_runtime=preferences)
+    raise ConfigError("format", "须为 v2 或 legacy")
+
+
+@lru_cache(maxsize=4)
+def web_control(directory, runtime, examples):
+    return WebControl(directory, runtime, examples, configuration_preview)
+
+
+def v2_control():
+    return web_control(RUNS / "v2", RUNTIME_DIR, ROOT / "configs" / "examples")
+
+
+def save_model_route(body):
+    import re
+    name, spec = body.get("name"), body.get("profile")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise ValueError("路由名称使用 1–64 位字母、数字、下划线或短横线")
+    if not isinstance(spec, dict) or spec.keys() - PROFILE_FIELDS or not {"backend", "model", "endpoint"} <= spec.keys():
+        raise ValueError("路由须包含后端、模型与地址，凭据只能引用环境变量名")
+    if not isinstance(spec["backend"], str) or spec["backend"] not in ADAPTERS:
+        raise ValueError("未知模型后端")
+    if not isinstance(spec["endpoint"], str):
+        raise ValueError("API 地址须为文本")
+    url = urlsplit(spec["endpoint"])
+    url.port  # Validate the port, if present, before saving the route.
+    if not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment or (
+            url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"))):
+        raise ValueError("路由使用本机 HTTP 或 HTTPS，地址中不得含凭据、查询或片段")
+    path = ROOT / "configs" / "models.json"
+    with runtime_lease(RUNTIME_DIR, exclusive=True):
+        registry = load_json(path)
+        raw = config(runtime_preferences=False)
+        if name == "cuda-gemma4" and any(spec.get(k) != registry["profiles"][name].get(k)
+                                       for k in ("backend", "model", "endpoint", "weight_id")):
+            raise ValueError("本机受信 CUDA 路由的后端、模型、权重与地址由部署配置管理")
+        effective = route(raw | {"default_model_profile": name, "model_profiles": raw["model_profiles"] | {name: spec}})
+        adapter(effective).build(effective, [])
+        registry["profiles"][name] = spec
+        atomic_json(path, registry)
+    return registry
+
+
 def work(action, payload):
     with lock:
         if job["busy"]:
@@ -186,6 +256,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error":"仅允许本机入口"})
         url = urlsplit(self.path)
         try:
+            if url.path == "/api/modules":
+                return self.send(200, REGISTRY.describe() | {"implementations": implementation_directory()})
+            if url.path == "/api/config-schema":
+                return self.send(200, schema_description(config(runtime_preferences=False)["model_profiles"]))
+            if url.path == "/api/v2/session":
+                return self.send(200, {"token": TOKEN})
+            if url.path == "/api/v2/presets":
+                return self.send(200, v2_control().presets())
+            if url.path == "/api/v2/runs":
+                return self.send(200, v2_control().runs())
+            if url.path == "/api/v2/models":
+                return self.send(200, load_json(ROOT / "configs" / "models.json"))
+            if url.path in ("/api/v2/run", "/api/v2/export"):
+                q = parse_qs(url.query)
+                exporting = url.path == "/api/v2/export"
+                data = v2_control().detail(q.get("id", [None])[0], after=int(q.get("after", ["0"])[0]),
+                                           limit=int(q.get("limit", ["150"])[0]), export=exporting)
+                if exporting and q.get("format") == ["jsonl"]:
+                    return self.send(200, "".join(json.dumps(e, ensure_ascii=False) + "\n"
+                                                  for e in data["events"]).encode(), "application/x-ndjson")
+                return self.send(200, data)
             if url.path == "/api/state":
                 entries = sorted(RUNS.glob("*/state.sqlite"), reverse=True)
                 items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)
@@ -200,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                                 structured_default_task=cfg.get("structured_default_task",cfg["task"]),token_margin=cfg["token_margin"])
                 return self.send(200, dict(runs=items,job=job.copy(),token=TOKEN,protocol="independent-retry-v1",defaults=defaults))
             if url.path == "/api/runtime":
-                return self.send(200,runtime_manager().status(inspect=True) | {"active_request":job.get("cuda_request")})
+                active = v2_control().active_cuda_request() or job.get("cuda_request")
+                return self.send(200,runtime_manager().status(inspect=True) | {"active_request":active})
             if url.path == "/api/model-context":
                 name = parse_qs(url.query).get("profile",[None])[0]
                 cfg = config()
@@ -228,7 +320,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,archive.getvalue(),"application/zip")
             if url.path == "/api/run":
                 return self.send(200, report(folder_of(parse_qs(url.query)["id"][0]),True))
-            static = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/runtime.js":("runtime.js","text/javascript"),"/style.css":("style.css","text/css")}
+            if url.path == "/model-controls":
+                old = (WEB / "index.html").read_text(encoding="utf-8")
+                panel = old.split('<details class="panel runtime" id="runtime-panel">', 1)[1].split('<section class="launch">', 1)[0]
+                page = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>模型运行控制</title>'
+                        '<link rel="stylesheet" href="/style.css"><body><main>'
+                        '<details open class="panel runtime" id="runtime-panel">' + panel +
+                        '</main><script src="/model-frame.js"></script><script src="/runtime.js"></script></body></html>')
+                return self.send(200, page.encode(), "text/html")
+            static = {"/":("studio.html","text/html"),"/v2":("studio.html","text/html"),"/legacy":("index.html","text/html"),
+                      "/studio.js":("studio.js","text/javascript"),"/studio.css":("studio.css","text/css"),
+                      "/model-frame.js":("model-frame.js","text/javascript"),
+                      "/app.js":("app.js","text/javascript"),"/runtime.js":("runtime.js","text/javascript"),"/style.css":("style.css","text/css")}
             if url.path in static:
                 name,mime = static[url.path]
                 return self.send(200,(WEB/name).read_bytes(),mime)
@@ -243,8 +346,22 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length","0"))
             if not 0 <= size <= 256 * 1024:
                 raise ValueError("请求过长")
-            p = json.loads(self.rfile.read(size))
+            body = self.rfile.read(size)
             action = self.path.removeprefix("/api/")
+            if action == "compile-config":
+                try:
+                    p = json.loads(body, object_pairs_hook=unique_object)
+                except ValueError as e:
+                    raise ConfigError("request", str(e)) from e
+                preview = configuration_preview(p)
+                return self.send(200, preview | {"fingerprint": fingerprint(preview)})
+            p = json.loads(body)
+            if action == "v2/presets":
+                return self.send(200, v2_control().save_preset(p))
+            if action == "v2/models":
+                return self.send(200, save_model_route(p))
+            if action.startswith("v2/"):
+                return self.send(200, v2_control().command(action.removeprefix("v2/"), p))
             if action == "pause":
                 stop.set()
             elif action == "runtime":
@@ -273,6 +390,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.send(404,{})
             self.send(200, {"ok":True})
+        except ConfigError as e:
+            self.send(400, {"error": str(e), "diagnostics": [e.describe()]})
         except Exception as e:
             self.send(400, {"error":str(e)})
 
@@ -304,6 +423,7 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 stop.set()
+                v2_control().shutdown()
 
 
 if __name__ == "__main__":

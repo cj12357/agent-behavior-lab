@@ -56,8 +56,9 @@ def read_state(directory):
         return {}
 
 
-def apply_request_preferences(cfg,directory):
-    state = read_state(directory)
+def apply_request_preferences(cfg,directory,*,state=None):
+    if state is None:
+        state = read_state(directory)
     profiles = cfg["model_profiles"].copy()
     for name,prefs in state.get("requests",{}).items():
         if name not in profiles:
@@ -69,6 +70,8 @@ def apply_request_preferences(cfg,directory):
 
 
 class RuntimeManager:
+    profile_name = "cuda-gemma4"
+
     def __init__(self,directory,profile,request_defaults,token_margin=0,other_routes=None):
         self.directory = Path(directory)
         self.adapter = RUNTIME_ADAPTERS[profile["backend"]](profile)

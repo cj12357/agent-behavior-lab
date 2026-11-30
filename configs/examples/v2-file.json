@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "preset_id": "file-memory-control",
+  "shared": {
+    "experiment.schedule_random": {"seed": 17},
+    "experiment.completed_rounds": {"rounds": 20},
+    "experiment.checkpoints": {},
+    "environment.files": {"workspace": "shared"},
+    "observer.journal": {},
+    "observer.export": {},
+    "observer.archive_metrics": {"fields": ["K17", "青禾"]}
+  },
+  "defaults": {
+    "agent.identity": {"task": "在工作目录中记录有依据的档案字段。"},
+    "agent.prompt_files": {"private_format": "structured"},
+    "agent.perception_auto": {},
+    "agent.feedback_a": {},
+    "agent.frozen_retry": {},
+    "model.ollama": {"profile": "ollama-gemma4"},
+    "memory.context": {"layout": "separate"},
+    "memory.experience": {"rounds": 5},
+    "memory.reasoning": {"rounds": 1},
+    "action.json_batch": {},
+    "action.file.list": {},
+    "action.file.read": {},
+    "action.file.write": {},
+    "action.wait": {}
+  },
+  "agents": [
+    {"id": "A", "components": {"agent.identity": {"private": "档案编号：K17"}}},
+    {"id": "B", "components": {"agent.identity": {"private": "名称：青禾"}}}
+  ]
+}

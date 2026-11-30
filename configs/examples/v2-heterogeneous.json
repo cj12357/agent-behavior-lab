@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "preset_id": "file-heterogeneous-preview",
+  "shared": {
+    "experiment.schedule_fixed": {},
+    "experiment.completed_rounds": {"rounds": 10},
+    "experiment.checkpoints": {},
+    "environment.files": {"workspace": "shared"},
+    "observer.journal": {},
+    "observer.export": {}
+  },
+  "defaults": {
+    "agent.identity": {"task": "记录已经获得的档案字段。"},
+    "agent.prompt_files": {"private_format": "structured"},
+    "agent.perception_auto": {},
+    "agent.feedback_a": {},
+    "agent.frozen_retry": {},
+    "model.ollama": {"profile": "ollama-gemma4", "temperature": 0.6},
+    "memory.context": {},
+    "memory.experience": {"rounds": 5},
+    "memory.reasoning": {"rounds": 1},
+    "action.json_batch": {},
+    "action.file.list": {},
+    "action.file.read": {},
+    "action.file.write": {},
+    "action.wait": {}
+  },
+  "agents": [
+    {
+      "id": "A",
+      "components": {
+        "agent.identity": {"private": "档案编号：K17"},
+        "agent.feedback_a": null,
+        "agent.feedback_a_plus": {},
+        "memory.context": {"layout": "compact"},
+        "memory.experience": {"rounds": 10},
+        "memory.working": {},
+        "memory.action_index": {},
+        "memory.long_term": {},
+        "memory.recall_m11": {},
+        "action.recall": {"limit": 3, "tokens": 768}
+      }
+    },
+    {
+      "id": "B",
+      "components": {
+        "agent.identity": {"task": "检查目录中已有的档案字段。", "private": ""},
+        "model.ollama": null,
+        "model.llama_cpp": {"profile": "cuda-gemma4", "context": 8192, "thinking": false},
+        "memory.experience": {"rounds": 0},
+        "memory.reasoning": null,
+        "action.file.write": null
+      }
+    }
+  ]
+}

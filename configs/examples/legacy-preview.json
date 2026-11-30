@@ -1,0 +1,7 @@
+{
+  "format": "legacy",
+  "spec": {
+    "condition": "S1",
+    "settings": {"group": "G1", "rounds": 20, "order": "fixed", "context": 8192}
+  }
+}

@@ -66,11 +66,11 @@ def instructions(cfg, *, include_feedback=True):
     return "\n".join(parts)
 
 
-def query(db, actor, item, cfg, counter, through=None):
+def query(db, actor, item, cfg, counter, through=None, *, stage_pages=None):
     interface = cfg.get("recall_interface","legacy")
     validate(item,interface)
     if interface=="m1.1":
-        return compact_query(db,actor,item,cfg,counter,through)
+        return compact_query(db,actor,item,cfg,counter,through,stage_pages=stage_pages)
     where, params = ["actor=?"], [actor]
     if through is not None:
         where.append("local_id<=?")
@@ -169,7 +169,7 @@ def page_id(plan):
     return "p" + hashlib.sha256(pack(plan).encode("utf-8")).hexdigest()[:24]
 
 
-def compact_query(db,actor,item,cfg,counter,through):
+def compact_query(db,actor,item,cfg,counter,through,*,stage_pages=None):
     filters = {k:item[k] for k in sorted(item) if k!="action"}
     cursor,offset = None,0
     mid = filters.get("memory_id","")
@@ -259,6 +259,9 @@ def compact_query(db,actor,item,cfg,counter,through):
         result = best
         break
     refs = [result.get("next_memory_id"),*(r.get("next_memory_id") for r in result["results"])]
-    db.executemany("INSERT OR IGNORE INTO recall_pages(actor,page_id,plan) VALUES(?,?,?)",
-                   [(actor,key,pack(plans[key])) for key in refs if key])
+    pages = [(actor,key,pack(plans[key])) for key in refs if key]
+    if stage_pages is None:
+        db.executemany("INSERT OR IGNORE INTO recall_pages(actor,page_id,plan) VALUES(?,?,?)", pages)
+    else:
+        stage_pages.extend(pages)
     return result

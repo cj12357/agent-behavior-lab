@@ -1,11 +1,13 @@
-def evaluate(events, config, condition):
+def evaluate(events, config, condition=None, *, shared_workspace=None):
+    if shared_workspace is None:
+        shared_workspace = condition == "E01-B"
     versions, reads, flow = {}, {}, []
     first_seen = {}
     for e in events:
         if e["kind"] != "action" or e["result"]["status"] != "ok":
             continue
         actor = e["actor"]
-        world = "shared" if condition == "E01-B" else actor
+        world = "shared" if shared_workspace else actor
         item = e["result"]["request"]
         if item["action"] == "read":
             source = versions.get((world,item["path"]))

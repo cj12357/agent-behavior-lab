@@ -38,9 +38,10 @@ def step_messages(step, label, thinking=False):
     return messages
 
 
-def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
+def assemble(cfg, system, rows, turn, perception, counter=None, work=(), *,
+             include_index=True, include_experience=True):
     counter = counter or Counter(cfg, discover=False)
-    selected = [r for r in rows if r["turn"] >= turn - cfg["history"]]
+    selected = [r for r in rows if include_experience and r["turn"] >= turn - cfg["history"]]
     excluded = [{"id":r["id"],"turn":r["turn"],"reason":"experience_window"} for r in rows if r not in selected]
     recent = [r["id"] for r in rows if r.get("thinking")]
     keep = set(recent[-cfg["reasoning_history"]:]) if cfg["reasoning_history"] else set()
@@ -54,7 +55,7 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
     expanded = plus or cfg.get("inherit_incomplete",False)
     policy = ["reasoning","oldest_turn","oldest_work"] if expanded else cfg["degradation_order"]
     compact_i = cfg.get("context_layout")=="compact_i"
-    full_index = work_context.action_index(work) if compact_i else []
+    full_index = work_context.action_index(work) if compact_i and include_index else []
     shown_index = list(full_index)
     if compact_i:
         policy = ["work_thought","reasoning","oldest_turn","oldest_feedback","action_copy","index_refs","index"]
@@ -90,7 +91,7 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
         current_index = len(messages)
         messages.append({"role":"user","content":pack({"当前个体轮次":turn,"当前环境感知":perception})})
         index_start = len(messages)
-        if compact_i:
+        if compact_i and include_index:
             index_message = {"I":shown_index}
             if full_index:
                 index_message["coverage"] = work_context.coverage(shown_index,full_index)
@@ -134,7 +135,7 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
             manifest.update(inherited_attempts=[s["id"] for s in retained if s.get("kind")=="incomplete_reasoning"],work_attempts=[step["id"] for step in retained],removed_work=removed_work,
                             work_steps=len(work),removed_work_thoughts=removed_work_thoughts)
             if separate:
-                if compact_i:
+                if compact_i and include_index:
                     manifest["message_sections"]["本轮行动索引 I"]=[index_start,work_start]
                 manifest["message_sections"]["本轮工作记忆"]=[work_start,len(messages)]
         if compact_i:
