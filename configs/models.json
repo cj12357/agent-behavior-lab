@@ -1,0 +1,34 @@
+{
+  "default": null,
+  "agents": {},
+  "profiles": {
+    "ollama-gemma4": {
+      "backend": "ollama",
+      "model": "gemma4:12b",
+      "endpoint": "http://127.0.0.1:11434"
+    },
+    "cuda-gemma4": {
+      "backend": "llama_cpp",
+      "model": "gemma4:12b",
+      "endpoint": "http://127.0.0.1:8080/v1",
+      "weight_id": "sha256-bb722270d54346adc198f213851dbe0207e87c3ecf2a0aff4d92262726215391",
+      "sampling": {"top_k": 64, "top_p": 0.95}
+    },
+    "dashscope-qwen": {
+      "backend": "dashscope",
+      "model": "qwen-plus",
+      "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "context_limit": 8192,
+      "thinking": false,
+      "thinking_parameter": "enable_thinking"
+    },
+    "compatible-example": {
+      "backend": "openai_compatible",
+      "model": "replace-with-served-model",
+      "endpoint": "http://127.0.0.1:8080/v1",
+      "context_limit": 8192,
+      "thinking": false
+    }
+  }
+}

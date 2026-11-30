@@ -29,7 +29,8 @@ class Counter:
     def __init__(self, cfg, discover=True):
         self.cfg = cfg
         self.endpoint = None
-        if discover:
+        self.backend = cfg.get("backend","ollama")
+        if discover and self.backend=="ollama" and cfg.get("token_model_blob"):
             self.endpoint = self.find_runner()
 
     def find_runner(self):
@@ -50,6 +51,11 @@ class Counter:
         return None
 
     def count(self, messages):
+        if self.backend=="llama_cpp":
+            from .backends import ADAPTERS
+            return ADAPTERS[self.backend].count(self.cfg,messages)
+        if self.backend!="ollama" or not self.cfg.get("token_model_blob"):
+            return 128+sum(32+len(m["content"].encode("utf-8")) for m in messages),"utf8_estimate"
         text = render(messages, self.cfg["thinking"])
         if self.endpoint:
             data = json.dumps({"content":text,"add_special":False,"parse_special":True}).encode()

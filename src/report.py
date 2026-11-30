@@ -3,6 +3,7 @@ from contextlib import closing
 import sqlite3
 from .evaluation import evaluate
 from .agent import profile
+from .model import route
 from collections import Counter
 from .recall import INFO
 
@@ -24,7 +25,11 @@ def report(folder, full=False):
             return data
         events = [dict(seq=i, **json.loads(raw)) for i,raw in db.execute("SELECT id,data FROM events ORDER BY id")]
         completed = Counter(e["actor"] for e in events if e["kind"] == "attempt_end" and e.get("round_completed",e.get("success")))
-        data["agent_profiles"] = [profile(cfg, actor) | {"completed":completed[actor]} for actor in s["agents"]]
+        data["agent_profiles"] = []
+        for actor in s["agents"]:
+            model = route(cfg,actor)
+            data["agent_profiles"].append(profile(cfg,actor) | {"completed":completed[actor],
+                "model_route":model.get("route_id","default"),"backend":model.get("backend","ollama"),"model":model["model"]})
         if data["memory_mode"]=="M1" or data["feedback_mode"]=="A+" or data["inherit_incomplete"]:
             requests = [e for e in events if e["kind"]=="request"]
             last = requests[-1] if requests else {}

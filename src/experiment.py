@@ -6,7 +6,8 @@ from . import model, memory, agent, recall
 import sqlite3
 from .action import ActionLimitError, clean, parse
 from .budget import Counter
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from .backends import redact_error
 from .environment import FileWorld
 from .observer import Journal, now
 from .scheduler import schedule
@@ -16,12 +17,12 @@ def run_config(cfg, condition, settings):
     if condition not in ("SMOKE","E01-A","E01-B"):
         raise ValueError("实验条件无效")
     option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
-    if not isinstance(settings,dict) or settings.keys()-({"history","reasoning_history","agent_count","rounds","profiles"} | option_keys):
+    if not isinstance(settings,dict) or settings.keys()-({"history","reasoning_history","agent_count","rounds","profiles","default_model_profile","agent_models"} | option_keys):
         raise ValueError("启动参数无效")
     short = condition == "SMOKE"
     values = {"history":cfg["history"],"reasoning_history":cfg["reasoning_history"],
               "agent_count":1 if short else len(cfg["agents"]), "rounds":2 if short else cfg["rounds"]}
-    values.update({k:v for k,v in settings.items() if k != "profiles" and k not in option_keys})
+    values.update({k:v for k,v in settings.items() if k not in {"profiles","default_model_profile","agent_models"} and k not in option_keys})
     options = {k:settings.get(k,cfg.get(k,default)) for k,default in
                (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("context",8192),("generate",2048),
                 ("structured_private",False),("inherit_incomplete",False),("temperature",0.6),("thinking",True))}
@@ -75,8 +76,21 @@ def run_config(cfg, condition, settings):
             tasks[name] = task
     if short:
         values["short_target"] = values["rounds"]
-    return cfg | options | values | {"agents":actors, "private":{a:private.get(a,"") for a in actors},
-                           "agent_tasks":{a:tasks[a] for a in actors if tasks.get(a) is not None}}
+    mapping = settings.get("agent_models",cfg.get("agent_models",{}))
+    if not isinstance(mapping,dict):
+        raise ValueError("agent_models 须将 Agent 标识映射到模型配置名称")
+    if "agent_models" in settings and mapping.keys()-set(actors):
+        raise ValueError("模型路由包含不存在的 Agent")
+    effective = cfg | options | values | {"agents":actors, "private":{a:private.get(a,"") for a in actors},
+                           "agent_tasks":{a:tasks[a] for a in actors if tasks.get(a) is not None},
+                           "default_model_profile":settings.get("default_model_profile",cfg.get("default_model_profile")),
+                           "agent_models":{a:mapping[a] for a in actors if a in mapping and mapping[a] is not None}}
+    for actor in actors:
+        routed = model.route(effective,actor)
+        model.request(routed,[])
+        if effective["recall_tokens"]>routed["context"]-routed["generate"]:
+            raise ValueError(f"{actor} 的模型窗口不能容纳所配置的 Recall 预算")
+    return effective
 
 
 def create(root, cfg, condition, metadata):
@@ -114,7 +128,7 @@ def history_step(step):
     return entry
 
 
-def run(folder, stop, infer=model.api, abandon=False, terminate=None):
+def run(folder, stop, infer=None, abandon=False, terminate=None):
     j = Journal(folder)
     try:
         _run(j, stop, infer, abandon, terminate)
@@ -137,7 +151,7 @@ def _run(j, stop, infer, abandon, terminate):
         added = {k:defaults[k] for k in ("token_model_blob","token_calibration","token_margin","degradation_order")}
         cfg.update(added)
         j.save(s, "protocol_upgrade", added_settings=added, revision="fidelity-1")
-    counter = Counter(cfg, discover=infer is model.api)
+    counters = {}
     plus = cfg.get("feedback_mode")=="A+"
     long_memory = cfg.get("memory_mode")=="M1"
     extra_rules = recall.instructions(cfg)
@@ -176,6 +190,11 @@ def _run(j, stop, infer, abandon, terminate):
         world = "shared" if s["condition"] == "E01-B" else actor
         tree = s["worlds"][world]
         versions = s["versions"].setdefault(world,{}) if independent else None
+        model_cfg = model.route(cfg,actor)
+        name = model_cfg.get("route_id","default")
+        if name not in counters:
+            counters[name] = Counter(model_cfg, discover=infer is None)
+        counter = counters[name]
         a = s["active"]
         if a is None:
             frozen = s.get("frozen")
@@ -183,12 +202,16 @@ def _run(j, stop, infer, abandon, terminate):
                 perception = FileWorld.snapshot(tree, versions)
                 prev = [r for r in s["history"] if r["actor"] == actor]
                 try:
-                    msgs, manifest = memory.assemble(cfg, agent.identity(cfg, actor, rules),
+                    msgs, manifest = memory.assemble(model_cfg, agent.identity(cfg, actor, rules),
                                                      prev, turn, perception, counter, work)
+                except HTTPError as exc:
+                    return pause("模型分词服务失败",error_type="tokenizer_http_error",http_status=exc.code,actor=actor,turn=turn)
+                except (URLError,TimeoutError) as exc:
+                    return pause(f"模型分词服务不可用：{exc}",error_type="tokenizer_transport",actor=actor,turn=turn)
                 except memory.BudgetExceeded as exc:
                     resource = "context_resource_insufficient" if inherit else "budget_precheck"
                     return pause(str(exc), error_type=resource, memory=exc.manifest, actor=actor, turn=turn)
-                req = model.request(cfg, msgs)
+                req = model.request(model_cfg, msgs)
                 if independent:
                     frozen = dict(request=req, perception=perception, memory=manifest, retry=0, first=s["count"]+1)
                     s["frozen"] = frozen
@@ -203,20 +226,24 @@ def _run(j, stop, infer, abandon, terminate):
                 a.update(opportunity=frozen["first"],retry_index=frozen["retry"])
             j.save(s, "request", request=req, memory=manifest, perception=perception,
                    opportunity=a.get("opportunity",a["id"]),retry_index=a.get("retry_index",0),
+                   model_route=name,backend=model_cfg.get("backend","ollama"),
+                   requested_parameters={k:model_cfg[k] for k in ("context","generate","temperature","thinking")},
                    cognitive_step=1+sum(step.get("kind")!="incomplete_reasoning" for step in work),
                    continuation_sequence=sum(step.get("kind")=="incomplete_reasoning" for step in work),
                    continuation=bool(work and work[-1].get("kind")=="incomplete_reasoning" and not a.get("retry_index")))
             start = time.monotonic()
             try:
-                raw = infer(cfg, "/api/chat", req)
+                result = model.complete(model_cfg,req) if infer is None else model.normalized(model_cfg,infer(model_cfg,"/api/chat" if model_cfg.get("backend","ollama")=="ollama" else "/chat/completions",req))
+                raw = result.compatibility_response()
             except HTTPError as exc:
-                detail = exc.read().decode(errors="replace")
+                detail = redact_error(model_cfg,exc)
                 low = detail.lower()
                 overflow = any(x in low for x in ("context length","context window","exceeds the context","prompt is too long"))
                 kind = "backend_context_limit" if overflow else "backend_http_error"
                 a.update(phase="finish", error=detail, outcome={"parse_status":"not_parsed",
                          "validation_status":"not_checked","execution_status":"not_executed","changes":[],"error":detail})
                 j.save(s, "backend_error", error_type=kind, http_status=exc.code, error=detail,
+                       backend=model_cfg.get("backend","ollama"),model_route=name,
                        estimated_input=manifest["estimated_input"],actual_input=None,estimate_error=None)
                 return pause(detail,error_type=kind)
             except Exception as exc:
@@ -225,6 +252,7 @@ def _run(j, stop, infer, abandon, terminate):
             actual = raw.get("prompt_eval_count")
             j.save(s, "response", raw=raw, elapsed_seconds=time.monotonic()-start,
                    actual_input=actual, estimated_input=manifest["estimated_input"], inherit_incomplete=inherit,
+                   inference=result.observation(), provider_raw=result.raw if result.backend!="ollama" else None,
                    continuation=bool(work and work[-1].get("kind")=="incomplete_reasoning" and not a.get("retry_index")),
                    estimate_error=None if actual is None else manifest["estimated_input"]-actual)
         if a["phase"] == "parse":
@@ -289,7 +317,7 @@ def _run(j, stop, infer, abandon, terminate):
                         if is_recall and long_memory:
                             recall.validate(item)
                             validation = "passed"
-                            value = recall.query(j.db,actor,item,cfg,counter,through=a["recall_through"])
+                            value = recall.query(j.db,actor,item,model_cfg,counter,through=a["recall_through"])
                         else:
                             FileWorld.validate_request(item)
                             validation = "passed"

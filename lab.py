@@ -13,7 +13,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from src.experiment import create, run, run_config
 from src.agent import profile
-from src.probe import probe
+from src.probe import probe_run, verify_resume
+from src.model import PROFILE_FIELDS
 from src.report import report
 from src.observer import Journal
 
@@ -40,7 +41,11 @@ def config():
         raise ValueError("记忆降级策略或 Token 余量无效")
     if type(cfg.get("max_independent_retries")) is not int or cfg["max_independent_retries"] < 0:
         raise ValueError("独立重试次数必须为非负整数")
-    return cfg
+    registry = json.loads((ROOT / "configs" / "models.json").read_text(encoding="utf-8"))
+    profiles = registry["profiles"]
+    if any(not isinstance(p,dict) or set(p)-PROFILE_FIELDS for p in profiles.values()):
+        raise ValueError("模型配置含未知字段，凭据请使用 api_key_env")
+    return cfg | {"model_profiles":profiles,"default_model_profile":registry["default"],"agent_models":registry["agents"]}
 
 
 def review_presets(cfg):
@@ -81,19 +86,19 @@ def work(action, payload):
         nonlocal folder
         try:
             if folder is None:
-                meta = probe(cfg)
+                meta = probe_run(cfg)
                 if action == "probe":
-                    job["message"] = f"连接正常 · {cfg['model']} · 上下文 {meta['probe']['loaded_context']} · Thinking 已核对"
+                    job["message"] = "连接正常 · "+ "、".join(
+                        f"{name} ({m['backend']}, context {m.get('loaded_context') or m.get('context_limit')})"
+                        for name,m in meta["routes"].items())
                     return
                 folder = create(RUNS, cfg, payload["condition"], meta)
                 job["id"] = folder.name
             else:
                 import sqlite3
-                from src.model import inspect_model
                 with closing(sqlite3.connect(folder / "state.sqlite")) as db:
                     saved = json.loads(db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
-                if inspect_model(saved["config"])["tag"]["digest"] != saved["metadata"]["tag"]["digest"]:
-                    raise ValueError("模型摘要与运行快照不同")
+                verify_resume(saved)
             job["message"] = "运行中"
             run(folder, stop, abandon=action=="resolve", terminate=terminate)
             job["message"] = "运行状态已保存"
@@ -136,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
                 defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"],
                                 profiles=[profile(cfg,a) for a in cfg["agents"]],
                                 presets=review_presets(cfg),default_task=cfg["task"],
+                                model_profiles={k:{"model":p["model"],"backend":p["backend"]} for k,p in cfg["model_profiles"].items()},
+                                default_model_profile=cfg["default_model_profile"],agent_models=cfg["agent_models"],
                                 structured_default_task=cfg.get("structured_default_task",cfg["task"]),token_margin=cfg["token_margin"])
                 return self.send(200, dict(runs=items,job=job.copy(),token=TOKEN,protocol="independent-retry-v1",defaults=defaults))
             if url.path == "/files.zip":

@@ -8,6 +8,13 @@ function field(tag,label,value){
  input.value=value;wrapper.append(label,input);
  return [wrapper,input];
 }
+function fillModelOptions(select,defaultLabel,selected){
+ select.replaceChildren(new Option(defaultLabel,""));
+ for(const [key,p] of Object.entries(defaults.model_profiles??{})){
+   select.add(new Option(key+" · "+p.backend+" · "+p.model,key));
+ }
+ select.value=selected??"";
+}
 function renderProfiles(){
  const box=el("agent-profiles");box.replaceChildren();
  profiles.forEach((p,index)=>{
@@ -25,7 +32,10 @@ function renderProfiles(){
    const remove=document.createElement("button");remove.type="button";remove.textContent="删除 Agent";
    remove.disabled=profiles.length===1;
    remove.onclick=()=>{profiles.splice(index,1);el("agent_count").value=profiles.length;renderProfiles();previewPlan()};
-   card.append(idLabel,check,taskLabel,infoLabel,remove);box.append(card);
+   const [modelLabel,route]=field("select","模型路由","");
+   fillModelOptions(route,"跟随默认模型",p.modelRoute);
+   route.onchange=()=>{p.modelRoute=route.value};
+   card.append(idLabel,check,taskLabel,infoLabel,modelLabel,remove);box.append(card);
  });
  el("add-agent").disabled=profiles.length>=Number(el("agent_count").max);
 }
@@ -36,7 +46,7 @@ function resizeProfiles(){
  let serial=1;
  while(profiles.length<count){
    const base=defaults.profiles.find(p=>!profiles.some(existing=>existing.id===p.id));
-   if(base){profiles.push({id:base.id,task:base.task,private:base.private});continue}
+   if(base){profiles.push({id:base.id,task:base.task,private:base.private,modelRoute:defaults.agent_models?.[base.id]});continue}
    const id="Agent-"+serial++;
    if(!profiles.some(p=>p.id===id))profiles.push({id,task:null,private:""});
  }
@@ -56,7 +66,8 @@ function configurationDraft(){
    el("config-message").textContent="上下文必须容纳生成预算与安全余量，Recall 预算不能超过可用输入空间。";return null;
  }
  el("config-message").textContent="";
- return {condition:el("condition").value,settings:{...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,profiles}};
+ return {condition:el("condition").value,settings:{...Object.fromEntries([...inputs,...recallInputs,...modelInputs].map(k=>[k,el(k).valueAsNumber])),...Object.fromEntries(modeFlags.map(k=>[k,el(k).checked])),default_model_profile:el("default-model-profile").value||null,
+   agent_models:Object.fromEntries(profiles.filter(p=>p.modelRoute).map(p=>[p.id,p.modelRoute])),memory_mode:el("memory_mode").value,feedback_mode:el("feedback_mode").value,profiles:profiles.map(({id,task,private:info})=>({id,task,private:info}))}};
 }
 function loadConfiguration(draft){
  const s=draft?.settings, limit=defaults.limits;
@@ -73,7 +84,8 @@ function loadConfiguration(draft){
     !Array.isArray(s.profiles) || s.profiles.length!==s.agent_count ||
     s.profiles.some(p=>!p || typeof p.id!=="string" || !p.id || p.id!==p.id.trim() ||
       p.id.length>64 || typeof p.private!=="string" || (p.task!==null && (typeof p.task!=="string" || !p.task.trim()))) ||
-    new Set(s.profiles.map(p=>p.id)).size!==s.agent_count)throw Error("配置 JSON 缺少有效的实验条件或 Agent 设置。");
+    new Set(s.profiles.map(p=>p.id)).size!==s.agent_count ||
+    [s.default_model_profile,...Object.values(s.agent_models??{})].some(key=>key!=null && !Object.hasOwn(defaults.model_profiles??{},key)))throw Error("配置 JSON 缺少有效的实验条件或 Agent 设置。");
  el("condition").value=draft.condition;conditionDefaults();
  inputs.forEach(k=>el(k).value=s[k]);
  el("memory_mode").value=s.memory_mode??defaults.memory_mode??"M0";
@@ -83,7 +95,9 @@ function loadConfiguration(draft){
  modelInputs.forEach(k=>el(k).value=s[k]??defaults[k]);
  modeFlags.forEach(k=>el(k).checked=s[k]??defaults[k]??(k==="thinking"));
  updateModelControls();
- profiles=s.profiles.map(({id,task,private:info})=>({id,task,private:info}));
+ el("default-model-profile").value=s.default_model_profile??defaults.default_model_profile??"";
+ if(s.default_model_profile===null)el("default-model-profile").value="";
+ profiles=s.profiles.map(({id,task,private:info})=>({id,task,private:info,modelRoute:s.agent_models?.[id]}));
  renderProfiles();previewPlan();
 }
 const inputs=["history","reasoning_history","agent_count","rounds"];
@@ -171,13 +185,17 @@ function inspectAttempts(){
   picker.value=inspectedId??"";
   const req=requests.find(e=>String(e.attempt_id)===picker.value)??requests[0];
   const records=req?current.events.filter(e=>e.attempt_id===req.attempt_id):[];
-  const raw=records.find(e=>e.kind==="response")?.raw;
+  const response=records.find(e=>e.kind==="response");
+  const raw=response?.raw;
   const parsed=records.find(e=>e.kind==="parsed");
   const actions=records.filter(e=>e.kind==="action");
   const ended=records.find(e=>e.kind==="attempt_end");
   const incomplete=records.some(e=>e.kind==="incomplete_reasoning");
   const continued=records.some(e=>e.kind==="work_update");
   el("attempt-title").textContent=req?req.actor+" · 第 "+req.turn+" 轮 · 尝试 #"+req.attempt_id+" · "+(ended?((ended.round_completed??ended.success)?"已计轮":"未计轮"):incomplete?"思考超限 · 续接":continued?"同轮继续":"待完成"):"等待首次请求";
+  const usage=response?.inference?.usage;
+  if(req?.backend)el("attempt-title").textContent+=" · "+req.backend+" / "+req.request.model;
+  if(usage)el("attempt-title").textContent+=" · 输入 "+(usage.prompt_tokens??"—")+" / 输出 "+(usage.completion_tokens??"—")+" / 缓存 "+(usage.cached_tokens??"—");
   const evidence=retryEvidence(req,current.events);
   if(evidence)el("attempt-title").textContent+=" · "+evidence;
   const messages=req?.request?.messages??[], sections=req?.memory?.message_sections;
@@ -289,7 +307,7 @@ function render(live){
    const title=document.createElement("summary");
    title.textContent=agent.id+" · "+agent.completed+"/"+d.rounds+" 轮"+(d.active===agent.id?" · 当前尝试":"");
    const text=document.createElement("pre");
-   text.textContent=(agent.task===null?"全局默认任务":"独立任务")+"\n"+agent.effective_task+
+   text.textContent=(agent.model_route??"default")+" · "+(agent.backend??"ollama")+" · "+(agent.model??"—")+"\n\n"+(agent.task===null?"全局默认任务":"独立任务")+"\n"+agent.effective_task+
      "\n\n私人信息\n"+(agent.private||"（空）");
    panel.append(title,text);observed.append(panel);
  }
@@ -336,7 +354,9 @@ async function refresh(){
  if(loading)return;loading=true;
  try{const s=await api("/api/state");token=s.token;el("connection").textContent="本机已连接";
  if(!defaults && s.defaults){
-   defaults=s.defaults;el("history").value=defaults.history;el("reasoning_history").value=defaults.reasoning_history;
+   defaults=s.defaults;
+   fillModelOptions(el("default-model-profile"),"沿用实验默认",defaults.default_model_profile);
+   el("history").value=defaults.history;el("reasoning_history").value=defaults.reasoning_history;
    el("default-task").textContent=defaults.default_task;
    modelInputs.forEach(k=>{if(defaults[k]!==undefined)el(k).value=defaults[k]});
    modeFlags.forEach(k=>el(k).checked=defaults[k]??(k==="thinking"));
