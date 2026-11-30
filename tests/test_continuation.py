@@ -27,7 +27,7 @@ class ContinuationTests(unittest.TestCase):
         return create(Path(tmp.name),cfg,"E01-B",{}),cfg
 
     def test_structured_private_fields_and_d_task(self):
-        _,cfg=self.fixture()
+        _,cfg=self.fixture(context_layout="legacy")
         prompts={a:identity(cfg,a,"rules")["content"] for a in cfg["agents"]}
         for a in "ABC":
             self.assertIn("关于同一对象",prompts[a])

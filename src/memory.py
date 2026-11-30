@@ -1,5 +1,6 @@
 import json
 from .budget import Counter
+from . import work_context
 
 
 def pack(value):
@@ -52,6 +53,12 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
     plus = cfg.get("feedback_mode")=="A+"
     expanded = plus or cfg.get("inherit_incomplete",False)
     policy = ["reasoning","oldest_turn","oldest_work"] if expanded else cfg["degradation_order"]
+    compact_i = cfg.get("context_layout")=="compact_i"
+    full_index = work_context.action_index(work) if compact_i else []
+    shown_index = list(full_index)
+    if compact_i:
+        policy = ["work_thought","reasoning","oldest_turn","oldest_feedback","action_copy","index_refs","index"]
+    dropped_actions, dropped_feedback = set(),set()
     retained = list(work)
     latest_incomplete = next((s["id"] for s in reversed(work) if s.get("kind")=="incomplete_reasoning"),None)
     latest_info = next((s["id"] for s in reversed(work) if s.get("kind")!="incomplete_reasoning"),None)
@@ -82,6 +89,12 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
                     messages.append({"role":"user","content":pack({"历史思考记录":record})})
         current_index = len(messages)
         messages.append({"role":"user","content":pack({"当前个体轮次":turn,"当前环境感知":perception})})
+        index_start = len(messages)
+        if compact_i:
+            index_message = {"I":shown_index}
+            if full_index:
+                index_message["coverage"] = work_context.coverage(shown_index,full_index)
+            messages.append({"role":"user","content":pack(index_message)})
         work_start = len(messages)
         if removed_work:
             ids = [mid for entry in removed_work for mid in entry["memory_ids"]]
@@ -90,7 +103,7 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
                 refs["原始记忆编号范围"] = [ids[0],ids[-1]]
             messages.append({"role":"user","content":pack({"本轮已移出的原始记忆引用":refs})})
         inherited = []
-        for step in retained:
+        for step in (() if compact_i else retained):
             if step.get("kind")=="incomplete_reasoning":
                 record = {"认知步骤":step["cognitive_step"],"未完成思考原文":step["thinking"],
                           "状态":"此推理因达到单次生成长度上限而中断。当时未执行行动，当前个体轮次尚未结束。"}
@@ -98,6 +111,10 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
                 messages.append({"role":"user","content":pack({"本轮未完成的主观思考":record})})
             else:
                 messages.extend(step_messages(step,"本轮信息获取反馈",thinking=step["id"] not in removed_work_thoughts))
+        if compact_i:
+            w_messages,w_inherited = work_context.messages(retained,set(removed_work_thoughts),dropped_actions,dropped_feedback)
+            inherited = [len(messages)+i for i in w_inherited]
+            messages.extend(w_messages)
         count, method = counter.count(messages)
         budget = cfg["context"]-cfg["generate"]
         ids = {r["id"] for r in selected}
@@ -112,17 +129,22 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
         if separate:
             manifest.update(layout=cfg["memory_layout"],message_sections={
                 "固定指令":[0,1], "历史经历":[1,experience_end],
-                "历史思考":[experience_end,current_index], "当前感知":[current_index,work_start]})
+                "历史思考":[experience_end,current_index], "当前感知":[current_index,index_start]})
         if expanded:
             manifest.update(inherited_attempts=[s["id"] for s in retained if s.get("kind")=="incomplete_reasoning"],work_attempts=[step["id"] for step in retained],removed_work=removed_work,
                             work_steps=len(work),removed_work_thoughts=removed_work_thoughts)
             if separate:
+                if compact_i:
+                    manifest["message_sections"]["本轮行动索引 I"]=[index_start,work_start]
                 manifest["message_sections"]["本轮工作记忆"]=[work_start,len(messages)]
+        if compact_i:
+            manifest.update(context_layout="compact_i",index_coverage=work_context.coverage(shown_index,full_index),
+                            removed_work_actions=sorted(dropped_actions),removed_work_feedback=sorted(dropped_feedback))
         if count + cfg["token_margin"] <= budget:
             if expanded or cfg.get("memory_mode")=="M1":
-                boundaries=[1,experience_end,current_index,work_start,len(messages)]
+                boundaries=[1,experience_end,current_index,index_start,work_start,len(messages)]
                 totals=[counter.count(messages[:end])[0] for end in boundaries[:-1]]+[count]
-                manifest["module_tokens"] = dict(zip(("E","R","perception","W"),
+                manifest["module_tokens"] = dict(zip(("E","R","perception","I","W"),
                     (max(0,b-a) for a,b in zip(totals,totals[1:]))))
                 manifest["module_tokens"]["P"] = totals[0]
                 if inherited:
@@ -131,6 +153,34 @@ def assemble(cfg, system, rows, turn, perception, counter=None, work=()):
             return messages,manifest
         turns = sorted({r["turn"] for r in selected})
         for step in policy:
+            if step=="work_thought":
+                old = next((r for r in work if r.get("thinking") and r["id"]!=latest_incomplete
+                            and r["id"] not in removed_work_thoughts),None)
+                if old:
+                    removed_work_thoughts.append(old["id"])
+                    break
+            if step=="oldest_feedback":
+                key = next(((r["id"],v["index"]) for r in work if r["id"]!=latest_info
+                            for v in r.get("results",()) if (r["id"],v["index"]) not in dropped_feedback),None)
+                if key:
+                    dropped_feedback.add(key)
+                    break
+            if step=="action_copy":
+                old = next((r for r in work if r.get("results") and r["id"] not in dropped_actions and
+                            all((r["id"],v["index"]) in dropped_feedback for v in r["results"])),None)
+                if old:
+                    dropped_actions.add(old["id"])
+                    break
+            if step=="index_refs":
+                position = next((i for i,e in enumerate(shown_index) if len(e["memory_ids"])>4),None)
+                if position is not None:
+                    item = shown_index[position]
+                    ids = item["memory_ids"]
+                    shown_index[position] = item | {"memory_ids":[*ids[:2],*ids[-2:]],"total_memory_ids":len(ids)}
+                    break
+            if step=="index" and shown_index:
+                shown_index.pop(0)
+                break
             if step == "reasoning" and loaded_thoughts:
                 dropped_thoughts.update(loaded_thoughts)
                 keep.clear()

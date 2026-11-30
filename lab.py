@@ -56,7 +56,7 @@ def review_presets(cfg):
         entry = profile(cfg,actor)
         common.append({k:entry[k] for k in ("id","task","private")})
     return {
-        key: {"condition":spec["condition"],"settings":spec["settings"] | ({"memory_mode":"M1","feedback_mode":"A+","recall_interface":"m1.1","structured_private":True,"inherit_incomplete":True,
+        key: {"condition":spec["condition"],"settings":spec["settings"] | ({"memory_mode":"M1","feedback_mode":"A+","recall_interface":"m1.1","context_layout":"compact_i","structured_private":True,"inherit_incomplete":True,
              "context":16384,"generate":4096,"temperature":0.6,"thinking":True} if key=="m1" else {}) | {
             "profiles":common + [{"id":"D","task":task,"private":""}]}}
         for key,task in (("control",None),("review",spec["review_task"]),("m1",spec["review_task"]))
@@ -147,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = sorted((report(p.parent) for p in entries), key=lambda r:r["created"], reverse=True)
                 cfg = config()
                 scenario = s1_spec()
-                defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds","memory_mode","feedback_mode","recall_limit","recall_tokens","recall_interface","context","generate","temperature","thinking","structured_private","inherit_incomplete") if k in cfg}
+                defaults = {k:cfg[k] for k in ("history","reasoning_history","rounds","memory_mode","feedback_mode","recall_limit","recall_tokens","recall_interface","context_layout","context","generate","temperature","thinking","structured_private","inherit_incomplete") if k in cfg}
                 defaults.update(agent_count=len(cfg["agents"]),limits=cfg["web_limits"],
                                 profiles=[profile(cfg,a) for a in cfg["agents"]],
                                 presets=review_presets(cfg),default_task=cfg["task"],s1={k:scenario[k] for k in ("rounds","group","order","participants")} | {"seed":cfg["schedule_seed"]},

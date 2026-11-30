@@ -17,7 +17,7 @@ def report(folder, full=False):
         data = {k:s[k] for k in ("created","condition","status","reason","rounds","agents","slot","count","streak")}
         data.update(pause_type=s.get("pause_type"),history=cfg["history"],reasoning_history=cfg["reasoning_history"],
                     memory_mode=cfg.get("memory_mode","M0"),feedback_mode=cfg.get("feedback_mode","A"),
-                    recall_interface=cfg.get("recall_interface","legacy"),inherit_incomplete=cfg.get("inherit_incomplete",False),structured_private=cfg.get("structured_private",False),
+                    context_layout=cfg.get("context_layout","legacy"),recall_interface=cfg.get("recall_interface","legacy"),inherit_incomplete=cfg.get("inherit_incomplete",False),structured_private=cfg.get("structured_private",False),
                     context=cfg["context"],generate=cfg["generate"])
         if s["condition"]=="S1":
             data.update(group=cfg["group"],global_rounds=s["global_rounds"],end_reason=s.get("end_reason"))
@@ -69,7 +69,7 @@ def report(folder, full=False):
                                      unfinished=[e["record"] for e in unfinished],
                                      continuation_successes=sum(bool(e.get("continued_to_valid_action")) for e in attempts),
                                      step=last.get("cognitive_step",0),info=len(information),repeated=len(information)-len(keys),
-                                     module_tokens=budget.get("module_tokens",{}),long_counts=counts,
+                                     module_tokens=budget.get("module_tokens",{}),index_coverage=budget.get("index_coverage"),long_counts=counts,
                                      seconds=round(sum(e["elapsed_seconds"] for e in model_responses),1),
                                      input=sum(e["raw"].get("prompt_eval_count") or 0 for e in model_responses),
                                      output=sum(e["raw"].get("eval_count") or 0 for e in model_responses),

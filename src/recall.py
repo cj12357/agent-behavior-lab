@@ -50,7 +50,7 @@ def validate(item,interface="legacy"):
         raise ValueError("offset 需要 memory_id")
 
 
-def instructions(cfg):
+def instructions(cfg, *, include_feedback=True):
     parts = []
     if cfg.get("memory_mode")=="M1" and cfg.get("recall_interface")=="m1.1":
         parts.append("recall 可组合参数 query（原文子串）、round（轮次）、step（认知步骤）、type（perception / thinking / action / feedback）、memory_id。"
@@ -59,7 +59,7 @@ def instructions(cfg):
         parts.append("行动名 recall，可选参数 query（原文子串）、round、start_round、end_round、type、order（newest/oldest）、limit、memory_id、offset。"
                      "轮次、limit、offset 为整数；type 可取 perception、thinking、intent、action、feedback、failure、incomplete_reasoning。"
                      "回忆仅返回本次请求之前你自己的历史原始资料。结果若不完整，可用 next_memory_id 定位；分段记录用 next_offset 继续。未命中返回空结果。")
-    if cfg.get("feedback_mode")=="A+":
+    if include_feedback and cfg.get("feedback_mode")=="A+":
         names = "recall、list、read" if cfg.get("memory_mode")=="M1" else "list、read"
         parts.append(f"本轮可用 {names} 获取信息并立即得到反馈。一次回复只提交一个批次。同一批次只含同类行动。环境修改批次执行后结束本轮，其反馈在下轮提供。"
                      "wait 必须单独使用，或提交空行动结束。JSON 的 action 值使用操作名称，不包含括号。")

@@ -2,7 +2,7 @@ import json
 import time
 from datetime import datetime
 from .observer import create_run_folder
-from . import model, memory, agent, recall
+from . import model, memory, agent, recall, work_context
 import sqlite3
 from .action import ActionLimitError, clean, parse
 from .budget import Counter
@@ -16,7 +16,7 @@ from .scheduler import schedule
 def run_config(cfg, condition, settings):
     if condition not in ("SMOKE","E01-A","E01-B"):
         raise ValueError("实验条件无效")
-    option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","recall_interface","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
+    option_keys = {"memory_mode","feedback_mode","recall_limit","recall_tokens","recall_interface","context_layout","context","generate","structured_private","inherit_incomplete","temperature","thinking"}
     if not isinstance(settings,dict) or settings.keys()-({"history","reasoning_history","agent_count","rounds","profiles","default_model_profile","agent_models"} | option_keys):
         raise ValueError("启动参数无效")
     short = condition == "SMOKE"
@@ -24,10 +24,12 @@ def run_config(cfg, condition, settings):
               "agent_count":1 if short else len(cfg["agents"]), "rounds":2 if short else cfg["rounds"]}
     values.update({k:v for k,v in settings.items() if k not in {"profiles","default_model_profile","agent_models"} and k not in option_keys})
     options = {k:settings.get(k,cfg.get(k,default)) for k,default in
-               (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("recall_interface","legacy"),("context",8192),("generate",2048),
+               (("memory_mode","M0"),("feedback_mode","A"),("recall_limit",3),("recall_tokens",1024),("recall_interface","legacy"),("context_layout","legacy"),("context",8192),("generate",2048),
                 ("structured_private",False),("inherit_incomplete",False),("temperature",0.6),("thinking",True))}
     if options["memory_mode"] not in ("M0","M1") or options["feedback_mode"] not in ("A","A+"):
         raise ValueError("记忆或反馈模式无效")
+    if options["context_layout"] not in ("legacy","compact_i"):
+        raise ValueError("上下文组织模式无效")
     if options["recall_interface"] not in ("legacy","m1.1"):
         raise ValueError("Recall 接口无效")
     for key in ("structured_private","inherit_incomplete","thinking"):
@@ -156,8 +158,10 @@ def _run(j, stop, infer, abandon, terminate):
     counters = {}
     plus = cfg.get("feedback_mode")=="A+"
     long_memory = cfg.get("memory_mode")=="M1"
-    extra_rules = recall.instructions(cfg)
-    rules = "\n".join(filter(None,(FileWorld.instructions(cfg["actions"],immediate=plus),extra_rules)))
+    compact_i = cfg.get("context_layout")=="compact_i"
+    extra_rules = recall.instructions(cfg,include_feedback=not compact_i)
+    rules = (work_context.compact_rules(cfg,extra_rules) if compact_i else
+             "\n".join(filter(None,(FileWorld.instructions(cfg["actions"],immediate=plus),extra_rules))))
     inherit = cfg.get("inherit_incomplete",False)
     work = s.setdefault("work",[]) if plus or inherit else []
 
@@ -370,6 +374,7 @@ def _run(j, stop, infer, abandon, terminate):
                                 "executed_items":sum(r.get("execution_status") in ("success","failed") for r in results),
                                 "execution_status":"completed" if success else "stopped_on_error"}
             summary = {k:v for k,v in a.items() if k not in ("raw","phase","batch","cleaned_content")}
+            index_record = {}
             retry = (independent and a.get("retryable") and not success
                      and s["frozen"]["retry"] < cfg["max_independent_retries"])
             informational = plus and a.get("batch_type")=="information" and success
@@ -380,12 +385,13 @@ def _run(j, stop, infer, abandon, terminate):
             elif informational:
                 summary["work_step"] = len(work)+1
                 work.append(summary)
+                delta = {"index_delta":work_context.action_index([summary])} if compact_i else {}
                 s["frozen"] = None
                 s["active"] = None
                 j.save(s,"work_update",actor=actor,turn=turn,attempt_id=a["id"],
                        cognitive_step=step,references=summary.get("references",[]),
                        inputs=[r["request"] for r in summary["results"]],
-                       continued_to_valid_action=len(work)>1 and work[-2].get("kind")=="incomplete_reasoning")
+                       continued_to_valid_action=len(work)>1 and work[-2].get("kind")=="incomplete_reasoning", **delta)
                 continue
             elif (plus or inherit) and work and not completed:
                 s["active"] = None
@@ -394,6 +400,7 @@ def _run(j, stop, infer, abandon, terminate):
                        success=False,error=a.get("error"),round_completed=False,end_reason="technical_failure",cognitive_step=step)
                 return pause("本轮技术失败，工作记忆已保存",error_type="cognitive_step_failed",actor=actor,turn=turn)
             else:
+                index_record = {"action_index":work_context.action_index([*work,summary])} if compact_i else {}
                 if plus or inherit:
                     summary["steps"] = [history_step(step) for step in work if step.get("kind")!="incomplete_reasoning"]
                     summary["final_decision"] = completed
@@ -415,7 +422,7 @@ def _run(j, stop, infer, abandon, terminate):
             j.save(s, "attempt_end", global_round=turn, turn=turn, actor=actor, attempt_id=a["id"],
                    success=success, error=a.get("error"), outcome=a.get("outcome"), environment=FileWorld.snapshot(tree,versions),
                    round_completed=completed, end_reason=ending, continued_to_valid_action=continued,cognitive_step=step,
-                   retry_scheduled=bool(retry), yielded=bool(independent and not retry and not completed))
+                   retry_scheduled=bool(retry), yielded=bool(independent and not retry and not completed), **index_record)
             if s["streak"] >= cfg["fail_limit"]:
                 return pause("达到连续未完成尝试上限")
     s.update(status="complete", reason="")

@@ -95,6 +95,8 @@ class Journal:
                     event["memory_records"] = [{"memory_id":r[2],"type":r[4],"step":r[6]} for r in entries]
                     if a:
                         a.setdefault("references",[]).extend(r[2] for r in entries)
+                        if kind=="action" and s["config"].get("context_layout")=="compact_i":
+                            a.setdefault("action_refs",{})[str(event["result"]["index"])] = [r[2] for r in entries]
                     if kind=="incomplete_reasoning":
                         event["record"]["references"].extend(r[2] for r in entries)
             self.db.execute("INSERT OR REPLACE INTO state VALUES(1,?)", (dump(s),))
